@@ -53,6 +53,20 @@ npm start
 
 Server Node menyajikan berkas `site/` sekaligus API Telegram pada port `8787` (dapat diubah dengan `API_PORT` atau `PORT`). Deploy sebagai layanan Node dengan HTTPS, `HOST=0.0.0.0`, `APP_PASSWORD` kuat, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_SESSION_KEY`, dan penyimpanan persisten privat untuk `.data/`. Jangan deploy hanya folder `site/` ke hosting statis jika ingin memakai Telegram Drive. Jangan menaruh `.env`, kunci sesi, atau `.data/` di Git atau direktori publik.
 
+## Deploy online dari GitHub dengan Render
+
+GitHub menyimpan kode sumber, tetapi GitHub Pages hanya melayani file statis dan tidak dapat menjalankan backend Node/Telegram Luma. Blueprint [render.yaml](./render.yaml) menyiapkan aplikasi full-stack di Render; setiap push ke branch `main` akan dideploy otomatis setelah repository dihubungkan.
+
+> **Biaya dan penyimpanan:** Blueprint ini menggunakan layanan web berbayar minimum Render dan disk persisten 1 GB. Render Free tidak mendukung disk persisten; tanpa disk, sesi Telegram terenkripsi akan hilang saat restart/deploy. Periksa harga yang ditampilkan Render sebelum menekan **Apply**.
+
+1. Masuk ke Render, pilih **New → Blueprint**, lalu hubungkan repository GitHub `raflihs/telegram-drive-singkron` dan branch `main`.
+2. Tinjau layanan, region Singapore, plan, serta disk yang ditampilkan. Lanjutkan hanya jika setuju dengan biayanya.
+3. Saat diminta, isi `TELEGRAM_API_ID` dan `TELEGRAM_API_HASH` sebagai environment variables rahasia di Render. Blueprint membuat `APP_PASSWORD` dan `TELEGRAM_SESSION_KEY` secara acak; jangan menaruh nilainya di repository atau file `.env`.
+4. Setelah deploy selesai, buka URL `onrender.com` yang diberikan Render. Lihat nilai `APP_PASSWORD` pada halaman Environment service untuk login ke Luma, lalu hubungkan akun Telegram melalui aplikasi.
+5. Setelah menghubungkan Telegram, sesi tersimpan terenkripsi di disk persisten. Deploy berikutnya akan otomatis mengikuti push ke `main`.
+
+Foto galeri lokal tetap disimpan di browser/perangkat masing-masing dan tidak ikut tersinkron ke Render. Server yang online menyediakan backend Telegram untuk pengguna yang mengetahui kata sandi aplikasi.
+
 ## Privasi dan penyimpanan
 
 - Pemrosesan gambar, perhitungan hash, dan konversi terjadi di browser. Aplikasi tidak mengunggah foto ke internet.
@@ -60,7 +74,7 @@ Server Node menyajikan berkas `site/` sekaligus API Telegram pada port `8787` (d
 - Database SQLite berjalan dengan WebAssembly dan file database-nya disimpan di IndexedDB. Blob foto asli dan preview juga disimpan di IndexedDB.
 - Data hanya tersedia pada profil browser/perangkat yang sama; build website statis tidak menyinkronkan data antarperangkat.
 - Foto baru dikirim ke Telegram hanya setelah pengguna memulai unggahan. Telegram Drive membuat channel privat dan mengirim JPG/JPEG sebagai dokumen.
-- Jika aplikasi di-host online, endpoint-nya dapat mengunggah ke akun Telegram yang terhubung. Gunakan HTTPS, kata sandi kuat, dan host privat yang hanya dapat diakses pengguna tepercaya.
+- Jika aplikasi di-host online, URL web dapat diakses melalui internet dan pengguna yang mengetahui kata sandi aplikasi dapat memakai integrasi Telegram. Gunakan HTTPS, jaga kata sandi tetap rahasia, dan bagikan URL hanya kepada pengguna tepercaya.
 - Sesi Telegram disimpan terenkripsi di server Node, terpisah dari foto galeri lokal. API ID/hash berada di environment server; password aplikasi tidak disimpan di browser.
 - Menghapus data situs/browser dapat menghapus galeri lokal. Buat salinan foto asli secara terpisah.
 - Gunakan browser modern berbasis Chromium untuk dukungan impor folder terbaik. Browser dapat meminta izin penyimpanan atau menerapkan batas kuota lokal.
