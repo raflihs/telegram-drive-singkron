@@ -62,6 +62,8 @@ interface UploadJob {
   retryCount: number;
 }
 
+const UPLOAD_BATCH_SIZE = 100;
+
 interface DriveFile {
   id: number;
   name: string;
@@ -219,21 +221,30 @@ function TelegramDrive({
     }
     setBusy(true);
     setErrorMessage("");
-    setMessage(`Memindai ${chosen.length} nama file di channel Telegram…`);
+    const scanBatchCount = Math.ceil(chosen.length / UPLOAD_BATCH_SIZE);
+    const uploadDuplicates = new Set<string>();
     try {
-      const scan = await apiRequest<{ duplicates: string[] }>("/api/telegram/uploads/scan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ names: chosen.map((file) => file.name) }),
-      });
-      const duplicates = new Set(scan.duplicates.map((name) => name.toLocaleLowerCase()));
-      const newFiles = chosen.filter((file) => !duplicates.has(file.name.toLocaleLowerCase()));
-      const duplicateNames = scan.duplicates.slice(0, 5).join(", ");
-      const moreDuplicates = scan.duplicates.length > 5
-        ? ` dan ${scan.duplicates.length - 5} lainnya`
+      for (let batchIndex = 0; batchIndex < scanBatchCount; batchIndex += 1) {
+        const batch = chosen.slice(
+          batchIndex * UPLOAD_BATCH_SIZE,
+          (batchIndex + 1) * UPLOAD_BATCH_SIZE,
+        );
+        setMessage(`Memindai batch ${batchIndex + 1}/${scanBatchCount} (${batch.length} foto) di channel Telegram…`);
+        const scan = await apiRequest<{ duplicates: string[] }>("/api/telegram/uploads/scan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ names: batch.map((file) => file.name) }),
+        });
+        for (const name of scan.duplicates) uploadDuplicates.add(name.toLocaleLowerCase());
+      }
+
+      const newFiles = chosen.filter((file) => !uploadDuplicates.has(file.name.toLocaleLowerCase()));
+      const duplicateNames = Array.from(uploadDuplicates).slice(0, 5).join(", ");
+      const moreDuplicates = uploadDuplicates.size > 5
+        ? ` dan ${uploadDuplicates.size - 5} lainnya`
         : "";
-      const duplicateSummary = scan.duplicates.length
-        ? `${scan.duplicates.length} file dilewati karena sudah ada di channel: ${duplicateNames}${moreDuplicates}`
+      const duplicateSummary = uploadDuplicates.size
+        ? `${uploadDuplicates.size} file dilewati karena sudah ada di channel: ${duplicateNames}${moreDuplicates}`
         : "";
       if (!newFiles.length) {
         setMessage(duplicateSummary || "Semua file sudah ada di channel Telegram.");
@@ -242,21 +253,40 @@ function TelegramDrive({
         return true;
       }
 
-      setMessage(`Mengompresi ${newFiles.length} foto baru dengan kualitas JPEG 80%…`);
-      const formData = new FormData();
-      for (const [index, file] of newFiles.entries()) {
-        const asset = await prepareTelegramUpload(file);
-        formData.append("files", asset.file, asset.file.name);
-        formData.append("thumbnails", asset.thumbnail, `telegram-preview-${index}.jpg`);
+      const uploadBatchCount = Math.ceil(newFiles.length / UPLOAD_BATCH_SIZE);
+      let completedFiles = 0;
+      for (let batchIndex = 0; batchIndex < uploadBatchCount; batchIndex += 1) {
+        const batch = newFiles.slice(
+          batchIndex * UPLOAD_BATCH_SIZE,
+          (batchIndex + 1) * UPLOAD_BATCH_SIZE,
+        );
+        setMessage(`Menyiapkan batch upload ${batchIndex + 1}/${uploadBatchCount} (${batch.length} foto)…`);
+        const formData = new FormData();
+        for (const [index, file] of batch.entries()) {
+          const asset = await prepareTelegramUpload(file);
+          formData.append("files", asset.file, asset.file.name);
+          formData.append("thumbnails", asset.thumbnail, `telegram-preview-${index}.jpg`);
+        }
+        setMessage(`Mengunggah batch ${batchIndex + 1}/${uploadBatchCount}…`);
+        let currentJob = await apiRequest<UploadJob>("/api/telegram/uploads", {
+          method: "POST",
+          body: formData,
+        });
+        setJob(currentJob);
+        while (["queued", "running"].includes(currentJob.status) || currentJob.status.startsWith("waiting:")) {
+          await new Promise((resolve) => window.setTimeout(resolve, 900));
+          currentJob = await apiRequest<UploadJob>(`/api/telegram/uploads/${currentJob.id}`);
+          setJob(currentJob);
+        }
+        if (currentJob.status !== "complete") {
+          setMessage(`Upload dihentikan pada batch ${batchIndex + 1}/${uploadBatchCount}. Periksa file gagal atau dibatalkan sebelum melanjutkan.`);
+          return false;
+        }
+        completedFiles += currentJob.files.filter((file) => file.status === "complete").length;
+        setMessage(`Batch ${batchIndex + 1}/${uploadBatchCount} selesai · ${completedFiles}/${newFiles.length} foto berhasil diunggah.`);
       }
-      setMessage(`Mengunggah ${newFiles.length} foto ke Telegram Drive…`);
-      const newJob = await apiRequest<UploadJob>("/api/telegram/uploads", {
-        method: "POST",
-        body: formData,
-      });
-      setJob(newJob);
       setMessage([
-        `${newFiles.length} foto baru masuk antrean upload.`,
+        `${completedFiles} foto baru berhasil diunggah dalam ${uploadBatchCount} batch.`,
         duplicateSummary,
       ].filter(Boolean).join(" "));
       setSelectedFiles([]);

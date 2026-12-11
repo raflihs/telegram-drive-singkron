@@ -10,6 +10,7 @@ const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, mil
 const THUMBNAIL_CACHE_TTL_MS = 60 * 60 * 1000;
 const THUMBNAIL_CACHE_MAX_ITEMS = 200;
 const THUMBNAIL_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const FILENAME_SCAN_CACHE_TTL_MS = 5 * 60 * 1000;
 
 function requestError(message, statusCode = 400) {
   const error = new Error(message);
@@ -131,6 +132,7 @@ export class TelegramService {
     this.uploadRunner = Promise.resolve();
     this.dashboardCache = null;
     this.telegramGalleryArchiveCache = null;
+    this.filenameScanCache = null;
     this.thumbnailCache = new Map();
     this.thumbnailCacheBytes = 0;
     this.thumbnailRequests = new Map();
@@ -398,6 +400,7 @@ export class TelegramService {
     this.state.session = client.session.save();
     this.dashboardCache = null;
     this.telegramGalleryArchiveCache = null;
+    this.filenameScanCache = null;
     this.clearThumbnailCache();
     await this.store.write(this.state);
   }
@@ -819,14 +822,26 @@ export class TelegramService {
   }
 
   async scanDuplicateFilenames(names) {
-    if (!Array.isArray(names) || names.length === 0 || names.length > 200 ||
+    if (!Array.isArray(names) || names.length === 0 || names.length > 100 ||
       names.some((name) => typeof name !== "string" || name.length > 255 || !/\.jpe?g$/i.test(name))) {
-      throw requestError("Pilih antara 1 sampai 200 nama file JPG/JPEG untuk dipindai.");
+      throw requestError("Pindai maksimal 100 nama file JPG/JPEG dalam satu batch.");
     }
     const client = await this.requireAuthorized();
     const channel = this.getChannelPeer();
-    const job = { cancelRequested: false, status: "running" };
-    const existing = await this.getExistingFilenames(job, client, channel);
+    const cacheKey = `${this.state.ownerId ?? ""}:${this.state.channelId}`;
+    let existing = this.filenameScanCache?.key === cacheKey &&
+      this.filenameScanCache.expiresAt > Date.now()
+      ? this.filenameScanCache.names
+      : null;
+    if (!existing) {
+      const job = { cancelRequested: false, status: "running" };
+      existing = await this.getExistingFilenames(job, client, channel);
+      this.filenameScanCache = {
+        key: cacheKey,
+        names: existing,
+        expiresAt: Date.now() + FILENAME_SCAN_CACHE_TTL_MS,
+      };
+    }
     return {
       duplicates: names.filter((name) => existing.has(path.basename(name).toLocaleLowerCase())),
     };

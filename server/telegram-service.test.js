@@ -115,6 +115,47 @@ describe("Telegram upload jobs", () => {
 });
 
 describe("Telegram Drive library", () => {
+  it("scans upload candidates in batches of 100 using one channel listing", async () => {
+    vi.stubEnv("TELEGRAM_API_ID", "12345");
+    vi.stubEnv("TELEGRAM_API_HASH", "test-api-hash");
+    let channelScans = 0;
+    const service = new TelegramService({ write: vi.fn() }, {
+      channelId: "123",
+      channelAccessHash: "456",
+    });
+    service.client = {
+      connected: true,
+      async checkAuthorization() { return true; },
+      async *iterMessages() {
+        channelScans += 1;
+        yield {
+          document: {
+            attributes: [{ className: "DocumentAttributeFilename", fileName: "photo-0.jpg" }],
+          },
+        };
+        yield {
+          document: {
+            attributes: [{ className: "DocumentAttributeFilename", fileName: "photo-100.jpg" }],
+          },
+        };
+      },
+    };
+
+    const firstBatch = await service.scanDuplicateFilenames(
+      Array.from({ length: 100 }, (_, index) => `photo-${index}.jpg`),
+    );
+    const secondBatch = await service.scanDuplicateFilenames(
+      Array.from({ length: 5 }, (_, index) => `photo-${index + 100}.jpg`),
+    );
+
+    expect(firstBatch.duplicates).toEqual(["photo-0.jpg"]);
+    expect(secondBatch.duplicates).toEqual(["photo-100.jpg"]);
+    expect(channelScans).toBe(1);
+    await expect(service.scanDuplicateFilenames(
+      Array.from({ length: 101 }, (_, index) => `photo-${index}.jpg`),
+    )).rejects.toThrow("maksimal 100");
+  });
+
   it("uses a manually named existing channel without creating a new one", async () => {
     vi.stubEnv("TELEGRAM_API_ID", "12345");
     vi.stubEnv("TELEGRAM_API_HASH", "test-api-hash");
