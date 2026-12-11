@@ -3,6 +3,25 @@ export interface TelegramUploadAsset {
   thumbnail: File;
 }
 
+export function normalizeTelegramDuplicateName(name: string): string {
+  return name.replace(/\s*\(\d+\)(?=\.[^.]+$)/, "").toLocaleLowerCase();
+}
+
+export function removeDuplicateNamedCopies<T extends Pick<File, "name">>(files: T[]): T[] {
+  const winners = new Map<string, T>();
+  const isNumberedCopy = (name: string) => /\s*\(\d+\)(?=\.[^.]+$)/.test(name);
+
+  for (const file of files) {
+    const key = normalizeTelegramDuplicateName(file.name);
+    const current = winners.get(key);
+    if (!current || (isNumberedCopy(current.name) && !isNumberedCopy(file.name))) {
+      winners.set(key, file);
+    }
+  }
+
+  return files.filter((file) => winners.get(normalizeTelegramDuplicateName(file.name)) === file);
+}
+
 function canvasBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {

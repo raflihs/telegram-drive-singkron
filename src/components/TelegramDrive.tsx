@@ -30,7 +30,11 @@ import {
   requestFolderReadPermission,
   saveBackupFolder,
 } from "../lib/telegram-backup";
-import { prepareTelegramUpload } from "../lib/telegram-upload";
+import {
+  normalizeTelegramDuplicateName,
+  prepareTelegramUpload,
+  removeDuplicateNamedCopies,
+} from "../lib/telegram-upload";
 import { readBackupHistory, recordBackupHistory, type BackupHistoryItem } from "../lib/backup-history";
 
 interface AuthStatus {
@@ -214,7 +218,9 @@ function TelegramDrive({
   }, []);
 
   const enqueueFiles = useCallback(async (files: File[]) => {
-    const chosen = pairedJpegs(files);
+    const paired = pairedJpegs(files);
+    const chosen = removeDuplicateNamedCopies(paired);
+    const skippedCopies = paired.length - chosen.length;
     if (!chosen.length) {
       setErrorMessage("Pilih setidaknya satu foto JPG/JPEG. File _ORIG dengan pasangan _EDIT dilewati.");
       return false;
@@ -233,12 +239,12 @@ function TelegramDrive({
         const scan = await apiRequest<{ duplicates: string[] }>("/api/telegram/uploads/scan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ names: batch.map((file) => file.name) }),
+          body: JSON.stringify({ names: batch.map((file) => normalizeTelegramDuplicateName(file.name)) }),
         });
-        for (const name of scan.duplicates) uploadDuplicates.add(name.toLocaleLowerCase());
+        for (const name of scan.duplicates) uploadDuplicates.add(normalizeTelegramDuplicateName(name));
       }
 
-      const newFiles = chosen.filter((file) => !uploadDuplicates.has(file.name.toLocaleLowerCase()));
+      const newFiles = chosen.filter((file) => !uploadDuplicates.has(normalizeTelegramDuplicateName(file.name)));
       const duplicateNames = Array.from(uploadDuplicates).slice(0, 5).join(", ");
       const moreDuplicates = uploadDuplicates.size > 5
         ? ` dan ${uploadDuplicates.size - 5} lainnya`
@@ -246,8 +252,11 @@ function TelegramDrive({
       const duplicateSummary = uploadDuplicates.size
         ? `${uploadDuplicates.size} file dilewati karena sudah ada di channel: ${duplicateNames}${moreDuplicates}`
         : "";
+      const localCopySummary = skippedCopies
+        ? `${skippedCopies} salinan lokal dengan akhiran (1) dilewati.`
+        : "";
       if (!newFiles.length) {
-        setMessage(duplicateSummary || "Semua file sudah ada di channel Telegram.");
+        setMessage([localCopySummary, duplicateSummary || "Semua file sudah ada di channel Telegram."].filter(Boolean).join(" "));
         setSelectedFiles([]);
         setBackupFiles([]);
         return true;
@@ -287,6 +296,7 @@ function TelegramDrive({
       }
       setMessage([
         `${completedFiles} foto baru berhasil diunggah dalam ${uploadBatchCount} batch.`,
+        localCopySummary,
         duplicateSummary,
       ].filter(Boolean).join(" "));
       setSelectedFiles([]);

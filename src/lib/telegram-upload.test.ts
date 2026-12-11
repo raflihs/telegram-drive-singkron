@@ -1,9 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { prepareTelegramUpload } from "./telegram-upload";
+import { normalizeTelegramDuplicateName, prepareTelegramUpload, removeDuplicateNamedCopies } from "./telegram-upload";
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Telegram upload preparation", () => {
+  it("keeps the original filename and drops numbered copies before upload", () => {
+    const copy = new File(["duplicate"], "IMG_1732 (1).jpg");
+    const original = new File(["original"], "IMG_1732.jpg");
+    const other = new File(["other"], "IMG_1734.jpg");
+
+    expect(normalizeTelegramDuplicateName(copy.name)).toBe("img_1732.jpg");
+    expect(removeDuplicateNamedCopies([copy, other, original])).toEqual([other, original]);
+  });
+
   it("re-encodes photos at 80% JPEG quality and creates a 320px preview", async () => {
     const qualities: number[] = [];
     const dimensions: Array<[number, number]> = [];
