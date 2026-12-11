@@ -21,14 +21,22 @@ describe("Telegram upload jobs", () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "luma-upload-"));
     temporaryDirectories.push(directory);
     const duplicatePath = path.join(directory, "duplicate.jpg");
+    const duplicateCopyPath = path.join(directory, "duplicate-copy.jpg");
     const newPath = path.join(directory, "new.jpg");
+    const newCopyPath = path.join(directory, "new-copy.jpg");
     const duplicateThumbPath = path.join(directory, "duplicate-preview.jpg");
+    const duplicateCopyThumbPath = path.join(directory, "duplicate-copy-preview.jpg");
     const newThumbPath = path.join(directory, "new-preview.jpg");
+    const newCopyThumbPath = path.join(directory, "new-copy-preview.jpg");
     await Promise.all([
       writeFile(duplicatePath, "duplicate"),
+      writeFile(duplicateCopyPath, "duplicate-copy"),
       writeFile(newPath, "new-image"),
+      writeFile(newCopyPath, "new-image-copy"),
       writeFile(duplicateThumbPath, "duplicate-preview"),
+      writeFile(duplicateCopyThumbPath, "duplicate-copy-preview"),
       writeFile(newThumbPath, "new-preview"),
+      writeFile(newCopyThumbPath, "new-copy-preview"),
     ]);
 
     const uploaded = [];
@@ -58,15 +66,19 @@ describe("Telegram upload jobs", () => {
 
     const created = await service.createUploadJob([
       { path: duplicatePath, originalname: "duplicate.jpg", size: 9 },
+      { path: duplicateCopyPath, originalname: "duplicate (1).jpg", size: 14 },
       { path: newPath, originalname: "new.jpg", size: 9 },
+      { path: newCopyPath, originalname: "new (1).jpg", size: 14 },
     ], [
       { path: duplicateThumbPath, size: 3 },
+      { path: duplicateCopyThumbPath, size: 3 },
       { path: newThumbPath, size: 3 },
+      { path: newCopyThumbPath, size: 3 },
     ]);
     await service.uploadRunner;
     const result = service.getJob(created.id);
 
-    expect(result.files.map((file) => file.status)).toEqual(["skipped", "complete"]);
+    expect(result.files.map((file) => file.status)).toEqual(["skipped", "skipped", "complete", "skipped"]);
     expect(uploaded).toHaveLength(1);
     expect(uploaded[0].options.forceDocument).toBe(true);
     expect(uploaded[0].options.file.name).toBe("new.jpg");
@@ -141,14 +153,15 @@ describe("Telegram Drive library", () => {
       },
     };
 
-    const firstBatch = await service.scanDuplicateFilenames(
-      Array.from({ length: 100 }, (_, index) => `photo-${index}.jpg`),
-    );
+    const firstBatch = await service.scanDuplicateFilenames([
+      ...Array.from({ length: 99 }, (_, index) => `photo-${index}.jpg`),
+      "photo-0 (1).jpg",
+    ]);
     const secondBatch = await service.scanDuplicateFilenames(
       Array.from({ length: 5 }, (_, index) => `photo-${index + 100}.jpg`),
     );
 
-    expect(firstBatch.duplicates).toEqual(["photo-0.jpg"]);
+    expect(firstBatch.duplicates).toEqual(["photo-0.jpg", "photo-0 (1).jpg"]);
     expect(secondBatch.duplicates).toEqual(["photo-100.jpg"]);
     expect(channelScans).toBe(1);
     await expect(service.scanDuplicateFilenames(

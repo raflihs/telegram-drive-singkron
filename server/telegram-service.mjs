@@ -38,6 +38,12 @@ function safeFileNameFromMessage(message) {
     .slice(0, 255);
 }
 
+function filenameDuplicateKey(fileName) {
+  return path.basename(fileName)
+    .replace(/\s*\(\d+\)(?=\.[^.]+$)/, "")
+    .toLocaleLowerCase();
+}
+
 function dateFromFileName(fileName) {
   const match = /(?:^|[^0-9])(\d{4})[_-](\d{1,2})[_-](\d{1,2})(?=[_-]|$)/.exec(fileName);
   if (!match) return null;
@@ -809,7 +815,7 @@ export class TelegramService {
         for await (const message of client.iterMessages(channel, { limit: undefined })) {
           if (job.cancelRequested) break;
           const name = safeFileNameFromMessage(message);
-          if (name) names.add(name.toLocaleLowerCase());
+          if (name) names.add(filenameDuplicateKey(name));
         }
         return names;
       } catch (error) {
@@ -843,7 +849,7 @@ export class TelegramService {
       };
     }
     return {
-      duplicates: names.filter((name) => existing.has(path.basename(name).toLocaleLowerCase())),
+      duplicates: names.filter((name) => existing.has(filenameDuplicateKey(name))),
     };
   }
 
@@ -860,9 +866,10 @@ export class TelegramService {
           file.status = "cancelled";
           continue;
         }
-        if (existing.has(file.name.toLocaleLowerCase())) {
+        const duplicateKey = filenameDuplicateKey(file.name);
+        if (existing.has(duplicateKey)) {
           file.status = "skipped";
-          file.error = "Nama file sudah ada di Telegram Drive.";
+          file.error = "Nama file atau salinan dengan akhiran (1) sudah ada di Telegram Drive.";
           continue;
         }
 
@@ -887,7 +894,8 @@ export class TelegramService {
             });
             file.status = "complete";
             file.progress = 100;
-            existing.add(file.name.toLocaleLowerCase());
+            existing.add(duplicateKey);
+            this.filenameScanCache = null;
             this.dashboardCache = null;
             this.telegramGalleryArchiveCache = null;
             break;
