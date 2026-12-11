@@ -959,7 +959,14 @@ function App() {
             </>
           )}
 
-          {view === "telegram" && <TelegramDrive initialFiles={pendingTelegramFiles} onInitialFilesQueued={clearPendingTelegramFiles} />}
+          {view === "telegram" && (
+            <TelegramDrive
+              initialFiles={pendingTelegramFiles}
+              onInitialFilesQueued={clearPendingTelegramFiles}
+              localPhotoCount={photos.length}
+              localPhotoBytes={photos.reduce((total, photo) => total + photo.fileSize, 0)}
+            />
+          )}
           <footer className="page-footer"><span>luma.</span><span>Kenanganmu tetap milikmu.</span><span><CloudOff size={14} />{view === "telegram" ? "Unggah hanya sesuai pilihanmu" : "Semua proses lokal"}</span></footer>
         </div>
       </main>

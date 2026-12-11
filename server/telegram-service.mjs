@@ -59,7 +59,8 @@ export class TelegramService {
   }
 
   get credentialsConfigured() {
-    return Boolean(process.env.TELEGRAM_API_ID && process.env.TELEGRAM_API_HASH);
+    const apiId = Number(process.env.TELEGRAM_API_ID);
+    return Number.isSafeInteger(apiId) && apiId > 0 && Boolean(process.env.TELEGRAM_API_HASH?.trim());
   }
 
   async status() {
@@ -237,13 +238,16 @@ export class TelegramService {
       nextOffsetId = message.id;
       if (normalizedSearch && !fileName.toLocaleLowerCase().includes(normalizedSearch)) continue;
       const document = message.document;
+      const size = Number(document.size?.toString?.() ?? document.size ?? 0);
+      const isPhoto = /\.(?:jpe?g|png|webp|avif|heic|heif)$/i.test(fileName) ||
+        document.mimeType?.startsWith("image/");
       files.push({
         id: message.id,
         name: fileName,
-        size: Number(document.size?.toString?.() ?? document.size ?? 0),
+        size,
         date: new Date(Number(message.date) * 1000).toISOString(),
         mimeType: document.mimeType || "application/octet-stream",
-        hasThumbnail: Boolean(document.thumbs?.length),
+        hasThumbnail: Boolean(document.thumbs?.length) || (isPhoto && size <= 2 * 1024 * 1024),
       });
       if (files.length > pageSize) {
         files.pop();
@@ -282,18 +286,18 @@ export class TelegramService {
       thumb = sizes.reduce((largest, current) =>
         Number(current.size ?? 0) > Number(largest?.size ?? 0) ? current : largest,
       undefined);
-      if (!thumb) {
+      if (!thumb && Number(document.size?.toString?.() ?? document.size ?? 0) > 2 * 1024 * 1024) {
         const error = new Error("Thumbnail file ini tidak tersedia.");
         error.statusCode = 404;
         throw error;
       }
     }
-    const data = await client.downloadMedia(message, thumbnail ? { thumb } : {});
+    const data = await client.downloadMedia(message, thumbnail && thumb ? { thumb } : {});
     if (!Buffer.isBuffer(data)) throw new Error("Telegram tidak mengembalikan data file yang dapat diunduh.");
     return {
       data,
       name: safeFileNameFromMessage(message) || "photo.jpg",
-      mimeType: thumbnail ? "image/jpeg" : document.mimeType || "application/octet-stream",
+      mimeType: thumbnail ? (thumb ? "image/jpeg" : document.mimeType || "image/jpeg") : document.mimeType || "application/octet-stream",
       size: Number(document.size?.toString?.() ?? document.size ?? 0),
     };
   }
@@ -360,42 +364,62 @@ export class TelegramService {
     const channel = this.getChannelPeer();
     let fileCount = 0;
     let totalBytes = 0;
+    let photoCount = 0;
+    let photoBytes = 0;
     for await (const message of client.iterMessages(channel, { limit: undefined })) {
       if (!message.document) continue;
       fileCount += 1;
-      totalBytes += Number(message.document.size?.toString?.() ?? message.document.size ?? 0);
+      const size = Number(message.document.size?.toString?.() ?? message.document.size ?? 0);
+      totalBytes += size;
+      const fileName = safeFileNameFromMessage(message);
+      if (/\.(?:jpe?g|png|webp|avif|heic|heif)$/i.test(fileName) ||
+        message.document.mimeType?.startsWith("image/")) {
+        photoCount += 1;
+        photoBytes += size;
+      }
     }
     const value = {
       fileCount,
       totalBytes,
-      successfulUploads: fileCount,
+      photoCount,
+      photoBytes,
     };
     this.dashboardCache = { value, expiresAt: Date.now() + 60_000 };
     return value;
   }
 
-  async createUploadJob(files) {
+  async createUploadJob(files, thumbnails = []) {
     await this.requireAuthorized();
     if (!this.state.channelId) throw new Error("Buat channel Telegram Drive sebelum mengunggah.");
+    if (thumbnails.length && thumbnails.length !== files.length) {
+      await Promise.all([...files, ...thumbnails].map((file) => unlink(file.path).catch((error) => {
+        if (error.code !== "ENOENT") console.error("Temporary Telegram upload could not be removed.", error);
+      })));
+      throw requestError("Jumlah thumbnail tidak cocok dengan jumlah foto.");
+    }
     const job = {
       id: randomUUID(),
       status: "queued",
       createdAt: new Date().toISOString(),
       retryCount: 0,
       cancelRequested: false,
-      files: files.map((file) => ({
+      files: files.map((file, index) => ({
         path: file.path,
         name: path.basename(file.originalname).replace(/[\u0000-\u001f]/g, "").trim(),
         size: file.size,
+        thumbnailPath: thumbnails[index]?.path,
+        thumbnailSize: thumbnails[index]?.size,
         status: "queued",
         progress: 0,
         error: "",
       })),
     };
     if (job.files.some((file) => !file.name || !/\.jpe?g$/i.test(file.name))) {
-      await Promise.all(job.files.map((file) => unlink(file.path).catch((error) => {
-        if (error.code !== "ENOENT") console.error("Temporary Telegram upload could not be removed.", error);
-      })));
+      await Promise.all(job.files.flatMap((file) => [file.path, file.thumbnailPath].filter(Boolean).map((filePath) =>
+        unlink(filePath).catch((error) => {
+          if (error.code !== "ENOENT") console.error("Temporary Telegram upload could not be removed.", error);
+        }),
+      )));
       throw new Error("Telegram Drive hanya menerima file JPG/JPEG dengan nama yang valid.");
     }
     this.jobs.set(job.id, job);
@@ -514,6 +538,13 @@ export class TelegramService {
               attributes: [new Api.DocumentAttributeFilename({ fileName: file.name })],
               forceDocument: true,
               workers: 1,
+              ...(file.thumbnailPath && {
+                thumb: new CustomFile(
+                  `${path.basename(file.name, path.extname(file.name))}-preview.jpg`,
+                  file.thumbnailSize,
+                  file.thumbnailPath,
+                ),
+              }),
               progressCallback,
             });
             file.status = "complete";
@@ -559,9 +590,11 @@ export class TelegramService {
       else job.status = "complete";
       for (const file of job.files) {
         if (file.status !== "failed") {
-          await unlink(file.path).catch((error) => {
-            if (error.code !== "ENOENT") console.error("Temporary Telegram upload could not be removed.", error);
-          });
+          await Promise.all([file.path, file.thumbnailPath].filter(Boolean).map((filePath) =>
+            unlink(filePath).catch((error) => {
+              if (error.code !== "ENOENT") console.error("Temporary Telegram upload could not be removed.", error);
+            }),
+          ));
         }
       }
     }

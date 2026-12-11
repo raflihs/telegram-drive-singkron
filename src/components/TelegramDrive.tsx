@@ -30,6 +30,7 @@ import {
   requestFolderReadPermission,
   saveBackupFolder,
 } from "../lib/telegram-backup";
+import { prepareTelegramUpload } from "../lib/telegram-upload";
 import { readBackupHistory, recordBackupHistory, type BackupHistoryItem } from "../lib/backup-history";
 
 interface AuthStatus {
@@ -78,12 +79,15 @@ interface DriveFilesPage {
 interface StorageDashboard {
   fileCount: number;
   totalBytes: number;
-  successfulUploads: number;
+  photoCount: number;
+  photoBytes: number;
 }
 
 interface TelegramDriveProps {
   initialFiles: File[];
   onInitialFilesQueued: () => void;
+  localPhotoCount: number;
+  localPhotoBytes: number;
 }
 
 async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
@@ -126,7 +130,12 @@ function pairedJpegs(files: File[]): File[] {
   return filterPairedOriginals(files.filter((file) => /\.(jpe?g)$/i.test(file.name))).files;
 }
 
-function TelegramDrive({ initialFiles, onInitialFilesQueued }: TelegramDriveProps) {
+function TelegramDrive({
+  initialFiles,
+  onInitialFilesQueued,
+  localPhotoCount,
+  localPhotoBytes,
+}: TelegramDriveProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const uploadFolderInput = useRef<HTMLInputElement>(null);
   const backupFolderInput = useRef<HTMLInputElement>(null);
@@ -209,10 +218,15 @@ function TelegramDrive({ initialFiles, onInitialFilesQueued }: TelegramDriveProp
     }
     setBusy(true);
     setErrorMessage("");
-    setMessage(`Menyiapkan ${chosen.length} foto untuk Telegram Drive…`);
+    setMessage(`Mengompresi ${chosen.length} foto dengan kualitas JPEG 80%…`);
     try {
       const formData = new FormData();
-      chosen.forEach((file) => formData.append("files", file, file.name));
+      for (const [index, file] of chosen.entries()) {
+        const asset = await prepareTelegramUpload(file);
+        formData.append("files", asset.file, asset.file.name);
+        formData.append("thumbnails", asset.thumbnail, `telegram-preview-${index}.jpg`);
+      }
+      setMessage(`Mengunggah ${chosen.length} foto ke Telegram Drive…`);
       const newJob = await apiRequest<UploadJob>("/api/telegram/uploads", {
         method: "POST",
         body: formData,
@@ -223,6 +237,7 @@ function TelegramDrive({ initialFiles, onInitialFilesQueued }: TelegramDriveProp
       setBackupFiles([]);
       return true;
     } catch (error) {
+      setMessage("");
       setErrorMessage(error instanceof Error ? error.message : String(error));
       return false;
     } finally {
@@ -707,6 +722,7 @@ function TelegramDrive({ initialFiles, onInitialFilesQueued }: TelegramDriveProp
                       <div><p className="eyebrow">UNGGAH SEBAGAI DOKUMEN</p><h3>Pilih JPG/JPEG atau folder</h3></div>
                     </div>
                     <p className="telegram-muted">File lokal tidak dihapus. Upload berjalan satu per satu; nama yang sudah ada akan dilewati.</p>
+                    <p className="telegram-muted">Foto dikompresi ke JPEG kualitas 80% tanpa mengubah resolusi. Thumbnail dibuat untuk preview di Telegram Drive.</p>
                     <div className="telegram-upload-actions">
                       <button className="button button-coral" disabled={busy || Boolean(busyFiles)} onClick={() => fileInput.current?.click()}><Upload size={16} />Pilih banyak foto</button>
                       <button className="button button-outline" disabled={busy || Boolean(busyFiles)} onClick={() => uploadFolderInput.current?.click()}><FolderOpen size={16} />Pilih folder</button>
@@ -794,9 +810,12 @@ function TelegramDrive({ initialFiles, onInitialFilesQueued }: TelegramDriveProp
                         <div><p className="eyebrow">STORAGE DASHBOARD</p><h3>Ringkasan Telegram Drive</h3></div>
                       </div>
                       <div className="telegram-dashboard-stats">
-                        <div><span>File di channel</span><strong>{storageDashboard.fileCount.toLocaleString("id-ID")}</strong></div>
-                        <div><span>Upload berhasil</span><strong>{storageDashboard.successfulUploads.toLocaleString("id-ID")}</strong></div>
-                        <div><span>Total ukuran</span><strong>{formatBytes(storageDashboard.totalBytes)}</strong></div>
+                        <div><span>Foto di galeri lokal</span><strong>{localPhotoCount.toLocaleString("id-ID")}</strong></div>
+                        <div><span>Ukuran galeri lokal</span><strong>{formatBytes(localPhotoBytes)}</strong></div>
+                        <div><span>Foto di Telegram</span><strong>{storageDashboard.photoCount.toLocaleString("id-ID")}</strong></div>
+                        <div><span>Ukuran foto Telegram</span><strong>{formatBytes(storageDashboard.photoBytes)}</strong></div>
+                        <div><span>Semua file channel</span><strong>{storageDashboard.fileCount.toLocaleString("id-ID")}</strong></div>
+                        <div><span>Total ukuran channel</span><strong>{formatBytes(storageDashboard.totalBytes)}</strong></div>
                       </div>
                     </section>
                   )}

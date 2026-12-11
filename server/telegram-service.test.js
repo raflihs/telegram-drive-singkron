@@ -22,9 +22,13 @@ describe("Telegram upload jobs", () => {
     temporaryDirectories.push(directory);
     const duplicatePath = path.join(directory, "duplicate.jpg");
     const newPath = path.join(directory, "new.jpg");
+    const duplicateThumbPath = path.join(directory, "duplicate-preview.jpg");
+    const newThumbPath = path.join(directory, "new-preview.jpg");
     await Promise.all([
       writeFile(duplicatePath, "duplicate"),
       writeFile(newPath, "new-image"),
+      writeFile(duplicateThumbPath, "duplicate-preview"),
+      writeFile(newThumbPath, "new-preview"),
     ]);
 
     const uploaded = [];
@@ -53,6 +57,9 @@ describe("Telegram upload jobs", () => {
     const created = await service.createUploadJob([
       { path: duplicatePath, originalname: "duplicate.jpg", size: 9 },
       { path: newPath, originalname: "new.jpg", size: 9 },
+    ], [
+      { path: duplicateThumbPath, size: 3 },
+      { path: newThumbPath, size: 3 },
     ]);
     await service.uploadRunner;
     const result = service.getJob(created.id);
@@ -61,6 +68,7 @@ describe("Telegram upload jobs", () => {
     expect(uploaded).toHaveLength(1);
     expect(uploaded[0].options.forceDocument).toBe(true);
     expect(uploaded[0].options.file.name).toBe("new.jpg");
+    expect(uploaded[0].options.thumb.path).toBe(newThumbPath);
     expect(uploaded[0].options.progressCallback.isCanceled).toBe(false);
   });
 
@@ -171,6 +179,7 @@ describe("Telegram Drive library", () => {
     });
     const dashboard = await service.getStorageDashboard();
     const downloaded = await service.prepareDriveFileDownload(12, directory);
+    const oldPhotoPreview = await service.getDriveFileData(11, true);
     const archive = await service.downloadDriveFiles([12, 10]);
     const zip = await JSZip.loadAsync(archive);
 
@@ -178,9 +187,11 @@ describe("Telegram Drive library", () => {
     expect(firstPage.hasMore).toBe(true);
     expect(secondPage.files.map((file) => file.name)).toEqual(["Beach-edit.jpg"]);
     expect(secondPage.hasMore).toBe(false);
-    expect(dashboard).toEqual({ fileCount: 3, totalBytes: 45, successfulUploads: 3 });
+    expect(dashboard).toEqual({ fileCount: 3, totalBytes: 45, photoCount: 3, photoBytes: 45 });
     expect(downloaded.name).toBe("Beach.jpg");
     expect(await readFile(downloaded.path, "utf8")).toBe("photo-12");
+    expect(oldPhotoPreview.mimeType).toBe("image/jpeg");
+    expect(oldPhotoPreview.data.toString()).toBe("photo-11");
     expect(Object.keys(zip.files).sort()).toEqual(["Beach-edit.jpg", "Beach.jpg"]);
   });
 });

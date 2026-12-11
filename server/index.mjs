@@ -231,7 +231,7 @@ app.post("/api/telegram/files/download-zip", ...authenticated, async (request, r
 
 const upload = multer({
   dest: uploadDirectory,
-  limits: { fileSize: 2 * 1024 * 1024 * 1024, files: 200 },
+  limits: { fileSize: 2 * 1024 * 1024 * 1024, files: 400 },
   fileFilter: (request, file, callback) => {
     if (!/\.jpe?g$/i.test(file.originalname)) {
       const error = new Error("Telegram Drive hanya menerima file JPG/JPEG.");
@@ -244,9 +244,12 @@ const upload = multer({
 });
 
 const receiveUploads = (request, response, next) => {
-  upload.array("files", 200)(request, response, (error) => {
+  upload.fields([
+    { name: "files", maxCount: 200 },
+    { name: "thumbnails", maxCount: 200 },
+  ])(request, response, (error) => {
     if (!error) return next();
-    const files = request.files || [];
+    const files = Object.values(request.files || {}).flat();
     void Promise.all(files.map(async (file) => {
       try {
         await unlink(file.path);
@@ -258,12 +261,14 @@ const receiveUploads = (request, response, next) => {
 };
 
 app.post("/api/telegram/uploads", ...authenticated, receiveUploads, async (request, response, next) => {
-  const files = request.files || [];
+  const uploaded = request.files || {};
+  const files = uploaded.files || [];
+  const thumbnails = uploaded.thumbnails || [];
   try {
     if (!files.length) throw new Error("Pilih setidaknya satu file JPG/JPEG.");
-    response.status(202).json(await telegram.createUploadJob(files));
+    response.status(202).json(await telegram.createUploadJob(files, thumbnails));
   } catch (error) {
-    await Promise.all(files.map(async (file) => {
+    await Promise.all([...files, ...thumbnails].map(async (file) => {
       try {
         await unlink(file.path);
       } catch (cleanupError) {
