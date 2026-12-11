@@ -6,7 +6,7 @@ Luma adalah aplikasi web untuk mengelola foto dan mengonversi HEIC/HEIF ke JPG. 
 
 - Impor beberapa foto atau seluruh folder, termasuk HEIC/HEIF, JPG/JPEG, PNG, WebP, dan AVIF.
 - Jika satu pilihan impor berisi foto dengan nama dasar yang sama dan akhiran `_EDIT` serta `_ORIG`, file `_ORIG` dilewati. Jika tidak ada pasangan `_EDIT`, file `_ORIG` tetap diimpor.
-- Konversi foto HEIC/HEIF yang dipilih menjadi JPG dan simpan langsung ke folder tujuan; tidak membuat ZIP.
+- Konversi foto HEIC/HEIF yang dipilih menjadi JPG dan simpan langsung ke folder tujuan jika browser mendukungnya; browser lain mengunduh JPG satu per satu ke lokasi unduhan. Tidak membuat ZIP.
 - Pilih beberapa file HEIC/HEIF atau folder sumber untuk konversi, dengan rincian ukuran/resolusi dan log progres di terminal server.
 - Galeri berdasarkan tahun, bulan, dan tanggal pengambilan.
 - Galeri menampilkan thumbnail foto dari channel Telegram; jelajah tanggal memakai pola nama kamera seperti `2026_06_14_07_46_53_IMG_0429`.

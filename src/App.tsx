@@ -100,7 +100,7 @@ function photoNavigationDate(photo: PhotoRecord): string {
 }
 
 async function uniqueJpegName(
-  directory: FileSystemDirectoryHandle,
+  directory: FileSystemDirectoryHandle | null,
   desiredName: string,
   reservedNames: Set<string>,
 ): Promise<string> {
@@ -114,6 +114,7 @@ async function uniqueJpegName(
       suffix += 1;
       continue;
     }
+    if (!directory) return candidate;
     try {
       await directory.getFileHandle(candidate);
       candidate = `${baseName} (${suffix})${extension}`;
@@ -128,6 +129,19 @@ async function uniqueJpegName(
       throw error;
     }
   }
+}
+
+async function downloadJpegToBrowser(fileName: string, data: Blob): Promise<void> {
+  const url = URL.createObjectURL(data);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.style.display = "none";
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  await new Promise((resolve) => window.setTimeout(resolve, 250));
 }
 
 async function postConversionLogs(entries: ConversionLogEntry[]): Promise<void> {
@@ -369,6 +383,7 @@ function App() {
   const [selectedPhoto, setSelectedPhoto] = useState<PhotoRecord | null>(null);
   const [selectedForConversion, setSelectedForConversion] = useState<Set<string>>(new Set());
   const [conversionOutputDirectory, setConversionOutputDirectory] = useState<FileSystemDirectoryHandle | null>(null);
+  const [conversionBrowserDownloads, setConversionBrowserDownloads] = useState(false);
   const [conversionDetails, setConversionDetails] = useState<ConversionDetail[]>([]);
   const [terminalLogWarning, setTerminalLogWarning] = useState(false);
   const [uploadConverted, setUploadConverted] = useState(false);
@@ -589,29 +604,46 @@ function App() {
       showDirectoryPicker?: (options?: { mode: "readwrite" }) => Promise<FileSystemDirectoryHandle>;
     }).showDirectoryPicker;
     if (!picker) {
-      setErrorMessage("Browser ini belum mendukung pemilihan folder tujuan. Gunakan browser berbasis Chromium seperti Chrome atau Edge.");
+      setConversionOutputDirectory(null);
+      setConversionBrowserDownloads(true);
+      setConversionDetails([]);
+      setErrorMessage("");
+      showNotice("Browser ini tidak menyediakan pemilih folder. JPG akan diunduh satu per satu ke lokasi unduhan browser.");
       return;
     }
     try {
-      const directory = await picker({ mode: "readwrite" });
+      const directory = await picker.call(window, { mode: "readwrite" });
       setConversionOutputDirectory(directory);
+      setConversionBrowserDownloads(false);
       setErrorMessage("");
       setConversionDetails([]);
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
       console.error("Folder tujuan konversi tidak dapat dipilih.", error);
-      setErrorMessage(error instanceof Error ? error.message : "Folder tujuan tidak dapat dibuka.");
+      setConversionOutputDirectory(null);
+      setConversionBrowserDownloads(true);
+      setConversionDetails([]);
+      setErrorMessage("");
+      showNotice("Pemilih folder tidak dapat digunakan; JPG akan diunduh satu per satu ke lokasi unduhan browser.");
     }
+  };
+
+  const useBrowserDownloadFolder = () => {
+    setConversionOutputDirectory(null);
+    setConversionBrowserDownloads(true);
+    setConversionDetails([]);
+    setErrorMessage("");
   };
 
   const convertSelected = async () => {
     const selected = heicPhotos.filter((photo) => selectedForConversion.has(photo.id));
     if (!selected.length) return;
     const outputDirectory = conversionOutputDirectory;
-    if (!outputDirectory) {
-      setErrorMessage("Pilih folder tujuan JPG sebelum memulai konversi.");
+    if (!outputDirectory && !conversionBrowserDownloads) {
+      setErrorMessage("Pilih folder tujuan atau gunakan folder unduhan browser sebelum memulai konversi.");
       return;
     }
+    const outputFolderName = outputDirectory?.name ?? "unduhan browser";
     setErrorMessage("");
     setConversionDetails([]);
     setTerminalLogWarning(false);
@@ -645,7 +677,7 @@ function App() {
     logBuffer.push({
       event: "started",
       total: selected.length,
-      outputFolder: outputDirectory.name,
+      outputFolder: outputFolderName,
     });
     await flushTerminalLogs();
 
@@ -658,7 +690,8 @@ function App() {
         const jpg = await heicTo({ blob: media.source, type: "image/jpeg", quality: 0.98 });
         const baseName = photo.fileName.replace(/\.(heic|heif)$/i, "");
         const outputName = await uniqueJpegName(outputDirectory, `${baseName}.jpg`, names);
-        await saveJpegToDirectory(outputDirectory, outputName, jpg);
+        if (outputDirectory) await saveJpegToDirectory(outputDirectory, outputName, jpg);
+        else await downloadJpegToBrowser(outputName, jpg);
         names.add(outputName.toLocaleLowerCase());
         convertedFiles.push(new File([jpg], outputName, { type: "image/jpeg" }));
         converted += 1;
@@ -716,12 +749,12 @@ function App() {
         converted,
         failed,
         total: selected.length,
-        outputFolder: outputDirectory.name,
+        outputFolder: outputFolderName,
       });
       await flushTerminalLogs();
       setConversionProgress("");
       setSelectedForConversion(new Set());
-      showNotice(`${converted} JPG berhasil disimpan di ${outputDirectory.name}${failed ? ` · ${failed} foto gagal` : ""}.`);
+      showNotice(`${converted} JPG berhasil ${outputDirectory ? `disimpan di ${outputDirectory.name}` : "diunduh satu per satu"}${failed ? ` · ${failed} foto gagal` : ""}.`);
       if (uploadConverted && convertedFiles.length) {
         setPendingTelegramFiles(convertedFiles);
         changeView("telegram");
@@ -731,7 +764,7 @@ function App() {
         recordBackupHistory({
           id: `convert:${historyTime}`,
           action: "convert",
-          name: `${converted} foto HEIC dikonversi ke ${outputDirectory.name}`,
+          name: `${converted} foto HEIC dikonversi ke ${outputFolderName}`,
           status: "complete",
           createdAt: historyTime,
         });
@@ -753,11 +786,11 @@ function App() {
       recordBackupHistory({
         id: `convert-save-failed:${historyTime}`,
         action: "convert",
-        name: `Penyimpanan JPG ke ${outputDirectory.name}`,
+        name: `Penyimpanan JPG ke ${outputFolderName}`,
         status: "failed",
         createdAt: historyTime,
       });
-      setErrorMessage("Hasil JPG tidak dapat disimpan ke folder tujuan. Periksa detail dan coba lagi.");
+      setErrorMessage("Hasil JPG tidak dapat disimpan atau diunduh. Periksa detail dan coba lagi.");
     }
   };
 
@@ -808,7 +841,7 @@ function App() {
     view === "overview"
       ? "Satu rumah untuk semua foto, detail, dan kenangan yang ingin kamu simpan."
       : view === "converter"
-        ? "Pilih foto HEIC dan simpan hasil JPG langsung ke folder tujuan."
+        ? "Konversi HEIC ke JPG, simpan ke folder tujuan atau unduh satu per satu."
         : view === "telegram"
           ? "Unggah foto JPG/JPEG ke channel privat Telegram Drive."
         : "Jelajahi momen berdasarkan waktu, kamera, atau label favoritmu.";
@@ -1125,17 +1158,20 @@ function App() {
             <>
               <section className="converter-info">
                 <div className="converter-icon"><Aperture size={21} /></div>
-                <div><strong>Konversi tetap di perangkatmu</strong><p>Foto diproses di browser dan hasil JPG hanya disimpan ke folder tujuan; tidak dibuat ZIP. Terminal API mencatat nama, ukuran, dan progres.</p></div>
+                <div><strong>Konversi tetap di perangkatmu</strong><p>Foto diproses di browser; JPG disimpan ke folder pilihan atau diunduh satu per satu jika browser tidak mendukung pemilih folder. Tidak dibuat ZIP.</p></div>
                 <span className="converter-format">HEIC <ArrowRight size={13} /> JPG</span>
               </section>
               <section className="converter-destination">
                 <div className="converter-destination-copy">
                   <FolderOpen size={17} />
-                  <div><strong>Folder hasil</strong><span>{conversionOutputDirectory ? conversionOutputDirectory.name : "Pilih folder tujuan untuk menyimpan JPG"}</span></div>
+                  <div><strong>Folder hasil</strong><span>{conversionOutputDirectory ? conversionOutputDirectory.name : conversionBrowserDownloads ? "Unduhan browser · JPG terpisah" : "Pilih folder tujuan atau gunakan unduhan browser"}</span></div>
                 </div>
                 <div className="converter-destination-actions">
                   <button className="button button-outline button-small" disabled={Boolean(conversionProgress)} onClick={() => void chooseConversionOutputFolder()}>
                     <FolderOpen size={14} />Pilih folder tujuan
+                  </button>
+                  <button className="text-button" disabled={Boolean(conversionProgress)} onClick={useBrowserDownloadFolder}>
+                    Gunakan folder unduhan browser
                   </button>
                   <button className="button button-dark button-small" disabled={Boolean(importProgress || conversionProgress)} onClick={() => converterFileInput.current?.click()}>
                     <Images size={14} />Pilih foto HEIC
@@ -1167,10 +1203,10 @@ function App() {
                     ))}
                   </div>
                   <div className="conversion-footer">
-                    <div><strong>{selectedForConversion.size ? `${selectedForConversion.size} foto siap dikonversi` : "Pilih foto HEIC untuk mulai"}</strong><span>{conversionOutputDirectory ? `JPG disimpan satu per satu ke folder ${conversionOutputDirectory.name}.` : "Pilih folder tujuan sebelum menjalankan konversi."}</span><span>Resolusi asli dipertahankan; kualitas JPEG 98%.</span>
+                    <div><strong>{selectedForConversion.size ? `${selectedForConversion.size} foto siap dikonversi` : "Pilih foto HEIC untuk mulai"}</strong><span>{conversionOutputDirectory ? `JPG disimpan satu per satu ke folder ${conversionOutputDirectory.name}.` : conversionBrowserDownloads ? "JPG diunduh satu per satu ke folder unduhan browser; lokasi folder diatur melalui pengaturan browser." : "Pilih folder tujuan atau gunakan unduhan browser."}</span><span>Resolusi asli dipertahankan; kualitas JPEG 98%.</span>
                       <label className="convert-upload-option"><input type="checkbox" checked={uploadConverted} onChange={(event) => setUploadConverted(event.target.checked)} /><CloudUpload size={14} />Unggah hasil konversi ke Telegram</label>
                     </div>
-                    <button className="button button-coral" disabled={!selectedForConversion.size || !conversionOutputDirectory || Boolean(conversionProgress)} onClick={() => void convertSelected()}>
+                    <button className="button button-coral" disabled={!selectedForConversion.size || (!conversionOutputDirectory && !conversionBrowserDownloads) || Boolean(conversionProgress)} onClick={() => void convertSelected()}>
                       <ArrowDownToLine size={17} />{conversionProgress ? "Sedang mengonversi…" : "Konversi ke JPG"}
                     </button>
                   </div>

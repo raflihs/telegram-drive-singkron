@@ -19,11 +19,14 @@ type TelegramDateArchive = Record<string, Record<string, Record<string, number>>
 
 async function apiRequest<T>(url: string): Promise<T> {
   const response = await fetch(url, { credentials: "same-origin" });
+  const isJson = response.headers.get("content-type")?.includes("application/json") ?? false;
   const body: unknown = await response.json().catch(() => ({}));
   if (!response.ok) {
     const message = body && typeof body === "object" && "error" in body
       ? String(body.error)
-      : `Permintaan gagal (${response.status}).`;
+      : response.status === 404 && !isJson
+        ? "Endpoint Galeri Telegram belum tersedia. Restart backend Luma agar versi terbaru aktif."
+        : `Permintaan gagal (${response.status}).`;
     throw new Error(message);
   }
   return body as T;
