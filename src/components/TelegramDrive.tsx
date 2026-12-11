@@ -147,6 +147,8 @@ function TelegramDrive({
   const [code, setCode] = useState("");
   const [twoFactorPassword, setTwoFactorPassword] = useState("");
   const [loginStep, setLoginStep] = useState<"phone" | "code" | "password">("phone");
+  const [channelReference, setChannelReference] = useState("");
+  const [editingChannel, setEditingChannel] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [backupFolder, setBackupFolder] = useState<FileSystemDirectoryHandle | null>(null);
   const [backupEnabled, setBackupEnabled] = useState(localStorage.getItem("luma-backup-enabled") === "true");
@@ -413,13 +415,20 @@ function TelegramDrive({
     }
   };
 
-  const createChannel = async () => {
+  const setupChannel = async (reference = "") => {
     setBusy(true);
     setErrorMessage("");
     try {
-      const result = await apiRequest<{ title: string }>("/api/telegram/channel", { method: "POST" });
+      const result = await apiRequest<{ title: string }>("/api/telegram/channel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reference }),
+      });
       setTelegram((current) => current ? { ...current, channel: result.title } : current);
-      setMessage(`Channel privat “${result.title}” siap digunakan.`);
+      setMessage(`Channel “${result.title}” siap digunakan.`);
+      setChannelReference("");
+      setEditingChannel(false);
+      setDriveRefreshVersion((value) => value + 1);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : String(error));
     } finally {
@@ -709,10 +718,45 @@ function TelegramDrive({
               <section className="telegram-card telegram-channel-card">
                 <div>
                   <p className="eyebrow">PENYIMPANAN PRIBADI</p>
-                  <h3>{telegram.channel || "Buat channel Telegram Drive"}</h3>
-                  <p>{telegram.channel ? "Channel privat ini terpisah dari Saved Messages." : "Luma akan membuat channel privat khusus untuk file foto."}</p>
+                  <h3>{telegram.channel || "Pilih channel Telegram"}</h3>
+                  <p>{telegram.channel ? "File baru akan masuk ke channel ini, terpisah dari Saved Messages." : "Gunakan channel yang sudah ada atau buat channel privat khusus secara otomatis."}</p>
                 </div>
-                {!telegram.channel && <button className="button button-dark" disabled={busy} onClick={() => void createChannel()}><Cloud size={16} />Buat channel privat</button>}
+                {telegram.channel && !editingChannel && (
+                  <button className="button button-outline button-small" disabled={busy} onClick={() => setEditingChannel(true)}>
+                    <RotateCcw size={14} />Ganti channel
+                  </button>
+                )}
+                {(!telegram.channel || editingChannel) && (
+                  <div className="telegram-channel-config">
+                    <label className="telegram-field">
+                      <span>Channel yang sudah ada</span>
+                      <input
+                        type="text"
+                        value={channelReference}
+                        onChange={(event) => setChannelReference(event.target.value)}
+                        placeholder="@username, tautan t.me, ID, atau nama tepat"
+                        aria-label="Username, tautan, ID, atau nama channel Telegram"
+                      />
+                    </label>
+                    <p className="telegram-channel-help">Untuk channel privat, masukkan nama tepat atau ID channel yang sudah terlihat di daftar chat akun ini. Luma tidak akan bergabung melalui tautan undangan.</p>
+                    <div className="telegram-upload-actions">
+                      <button className="button button-outline button-small" disabled={busy || !channelReference.trim()} onClick={() => void setupChannel(channelReference.trim())}>
+                        <Cloud size={14} />Gunakan channel ini
+                      </button>
+                      {!telegram.channel && (
+                        <button className="button button-dark button-small" disabled={busy} onClick={() => void setupChannel()}>
+                          <Cloud size={14} />Buat channel otomatis
+                        </button>
+                      )}
+                      {telegram.channel && (
+                        <button className="text-button" disabled={busy} onClick={() => {
+                          setEditingChannel(false);
+                          setChannelReference("");
+                        }}>Batal</button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </section>
               {telegram.channel && (
                 <>

@@ -164,8 +164,15 @@ export class TelegramService {
     return this.finishLogin();
   }
 
-  async setupChannel() {
+  async setupChannel(channelReference = "") {
     const client = await this.requireAuthorized();
+    const requested = String(channelReference ?? "").trim();
+    if (requested) {
+      const channel = await this.resolveChannelReference(requested, client);
+      await this.saveChannel(channel, client);
+      return { title: channel.title };
+    }
+
     if (this.state.channelId && this.state.channelAccessHash) {
       const user = await client.getMe();
       if (String(user.id) !== this.state.ownerId) {
@@ -194,6 +201,46 @@ export class TelegramService {
     if (!channel?.accessHash) throw new Error("Telegram tidak mengembalikan channel yang dapat diakses.");
     await this.saveChannel(channel, client);
     return { title: channel.title };
+  }
+
+  async resolveChannelReference(reference, client) {
+    if (reference.length > 200) {
+      throw requestError("Nama atau tautan channel terlalu panjang.");
+    }
+    const usernameMatch = reference.match(/^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/@?([A-Za-z][A-Za-z0-9_]{4,31})\/?$/i);
+    const plainUsernameMatch = reference.match(/^@?([A-Za-z][A-Za-z0-9_]{4,31})$/);
+    const username = usernameMatch?.[1] ?? plainUsernameMatch?.[1];
+    if (username) {
+      const entity = await client.getEntity(username);
+      if (entity?.className !== "Channel" || !entity.accessHash) {
+        throw requestError("Tautan tersebut bukan channel Telegram yang dapat diakses.");
+      }
+      return entity;
+    }
+
+    const privateLinkMatch = reference.match(/^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/c\/(\d+)(?:\/\d+)?\/?$/i);
+    const numericMatch = reference.match(/^-?\d+$/);
+    let channelId = privateLinkMatch?.[1];
+    if (!channelId && numericMatch) {
+      channelId = reference.startsWith("-100")
+        ? reference.slice(4)
+        : reference.replace(/^-/, "");
+    }
+    const expectedTitle = reference.toLocaleLowerCase();
+    for await (const dialog of client.iterDialogs({ limit: undefined })) {
+      const entity = dialog.entity;
+      if (entity?.className !== "Channel" || !entity.accessHash) continue;
+      if (
+        (channelId && String(entity.id) === channelId) ||
+        (!channelId && entity.title?.toLocaleLowerCase() === expectedTitle)
+      ) {
+        return entity;
+      }
+    }
+    throw requestError(
+      "Channel tidak ditemukan. Pastikan channel sudah ada di daftar chat akun Telegram, lalu masukkan username, tautan t.me/c, ID, atau nama tepatnya.",
+      404,
+    );
   }
 
   async saveChannel(channel, client) {

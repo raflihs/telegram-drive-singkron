@@ -153,7 +153,7 @@ app.post("/api/telegram/verify-password", ...authenticated, async (request, resp
 
 app.post("/api/telegram/channel", ...authenticated, async (request, response, next) => {
   try {
-    response.json(await telegram.setupChannel());
+    response.json(await telegram.setupChannel(request.body?.reference));
   } catch (error) {
     next(error);
   }

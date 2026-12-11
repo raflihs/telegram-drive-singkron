@@ -112,6 +112,38 @@ describe("Telegram upload jobs", () => {
 });
 
 describe("Telegram Drive library", () => {
+  it("uses a manually named existing channel without creating a new one", async () => {
+    vi.stubEnv("TELEGRAM_API_ID", "12345");
+    vi.stubEnv("TELEGRAM_API_HASH", "test-api-hash");
+    const channel = {
+      className: "Channel",
+      id: 98765,
+      accessHash: 43210,
+      title: "My Existing Photo Channel",
+    };
+    const store = { write: vi.fn() };
+    const client = {
+      connected: true,
+      session: { save: () => "saved-session" },
+      async checkAuthorization() { return true; },
+      async getMe() { return { id: 123 }; },
+      async *iterDialogs() { yield { entity: channel }; },
+    };
+    const service = new TelegramService(store);
+    service.client = client;
+
+    const result = await service.setupChannel("My Existing Photo Channel");
+
+    expect(result).toEqual({ title: "My Existing Photo Channel" });
+    expect(service.state).toMatchObject({
+      channelId: "98765",
+      channelAccessHash: "43210",
+      channelTitle: "My Existing Photo Channel",
+      ownerId: "123",
+    });
+    expect(store.write).toHaveBeenCalledOnce();
+  });
+
   it("searches across cursor pages, summarizes storage, and prepares safe file downloads", async () => {
     vi.stubEnv("TELEGRAM_API_ID", "12345");
     vi.stubEnv("TELEGRAM_API_HASH", "test-api-hash");

@@ -286,6 +286,9 @@ h1, h2, h3, p { margin-top: 0; }
 .telegram-form-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .telegram-channel-card { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .telegram-channel-card > div { flex: 1; }
+.telegram-channel-config { display: grid; min-width: min(100%, 360px); flex: 1 1 100% !important; gap: 8px; }
+.telegram-channel-config .telegram-field { margin: 0; }
+.telegram-channel-help { margin: 0; color: #929e95; font-size: 9px; line-height: 1.5; }
 .telegram-notice { display: flex; align-items: flex-start; gap: 9px; padding: 13px; border: 1px solid #eddfca; border-radius: 9px; color: #927849; background: #fcf9f1; font-size: 10px; line-height: 1.6; }
 .telegram-notice svg { flex: 0 0 17px; }
 .telegram-upload-card, .telegram-backup-card { display: grid; gap: 13px; }
