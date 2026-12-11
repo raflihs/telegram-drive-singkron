@@ -1,7 +1,8 @@
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import JSZip from "jszip";
 import { TelegramService } from "./telegram-service.mjs";
 
 const temporaryDirectories = [];
@@ -61,5 +62,125 @@ describe("Telegram upload jobs", () => {
     expect(uploaded[0].options.forceDocument).toBe(true);
     expect(uploaded[0].options.file.name).toBe("new.jpg");
     expect(uploaded[0].options.progressCallback.isCanceled).toBe(false);
+  });
+
+  it("increments the retry counter when failed files are retried", async () => {
+    vi.stubEnv("TELEGRAM_API_ID", "12345");
+    vi.stubEnv("TELEGRAM_API_HASH", "test-api-hash");
+    const directory = await mkdtemp(path.join(os.tmpdir(), "luma-retry-"));
+    temporaryDirectories.push(directory);
+    const filePath = path.join(directory, "retry.jpg");
+    await writeFile(filePath, "retry-image");
+    let attempts = 0;
+    const client = {
+      connected: true,
+      async checkAuthorization() { return true; },
+      async *iterMessages() {},
+      async sendFile() {
+        attempts += 1;
+        if (attempts === 1) throw new Error("Temporary upload failure.");
+      },
+    };
+    const service = new TelegramService({ write: vi.fn() }, {
+      channelId: "123",
+      channelAccessHash: "456",
+    });
+    service.client = client;
+
+    const created = await service.createUploadJob([
+      { path: filePath, originalname: "retry.jpg", size: 11 },
+    ]);
+    await service.uploadRunner;
+    expect(service.getJob(created.id).retryCount).toBe(0);
+
+    await service.retryJob(created.id);
+    await service.uploadRunner;
+
+    expect(service.getJob(created.id)).toMatchObject({
+      retryCount: 1,
+      status: "complete",
+    });
+  });
+});
+
+describe("Telegram Drive library", () => {
+  it("searches across cursor pages, summarizes storage, and prepares safe file downloads", async () => {
+    vi.stubEnv("TELEGRAM_API_ID", "12345");
+    vi.stubEnv("TELEGRAM_API_HASH", "test-api-hash");
+    const directory = await mkdtemp(path.join(os.tmpdir(), "luma-library-"));
+    temporaryDirectories.push(directory);
+    const messages = [
+      {
+        id: 12,
+        date: 1_800_000_000,
+        document: {
+          size: 12,
+          mimeType: "image/jpeg",
+          thumbs: [{ size: 100 }],
+          attributes: [{ className: "DocumentAttributeFilename", fileName: "../Beach.jpg" }],
+        },
+      },
+      {
+        id: 11,
+        date: 1_800_000_001,
+        document: {
+          size: 15,
+          mimeType: "image/jpeg",
+          attributes: [{ className: "DocumentAttributeFilename", fileName: "Trip.jpg" }],
+        },
+      },
+      {
+        id: 10,
+        date: 1_800_000_002,
+        document: {
+          size: 18,
+          mimeType: "image/jpeg",
+          attributes: [{ className: "DocumentAttributeFilename", fileName: "Beach-edit.jpg" }],
+        },
+      },
+    ];
+    const client = {
+      connected: true,
+      async checkAuthorization() { return true; },
+      async getMessages(channel, { ids }) {
+        return messages.filter((message) => message.id === ids);
+      },
+      async *iterMessages(channel, { offsetId } = {}) {
+        for (const message of messages.filter((item) => !offsetId || item.id < offsetId)) yield message;
+      },
+      async downloadMedia(message, output) {
+        const content = Buffer.from(`photo-${message.id}`);
+        if (typeof output === "string") {
+          await writeFile(output, content);
+          return output;
+        }
+        return content;
+      },
+    };
+    const service = new TelegramService({ write: vi.fn() }, {
+      channelId: "123",
+      channelAccessHash: "456",
+    });
+    service.client = client;
+
+    const firstPage = await service.listDriveFiles({ search: "beach", limit: 1 });
+    const secondPage = await service.listDriveFiles({
+      search: "beach",
+      limit: 1,
+      offsetId: String(firstPage.nextOffsetId),
+    });
+    const dashboard = await service.getStorageDashboard();
+    const downloaded = await service.prepareDriveFileDownload(12, directory);
+    const archive = await service.downloadDriveFiles([12, 10]);
+    const zip = await JSZip.loadAsync(archive);
+
+    expect(firstPage.files.map((file) => file.name)).toEqual(["Beach.jpg"]);
+    expect(firstPage.hasMore).toBe(true);
+    expect(secondPage.files.map((file) => file.name)).toEqual(["Beach-edit.jpg"]);
+    expect(secondPage.hasMore).toBe(false);
+    expect(dashboard).toEqual({ fileCount: 3, totalBytes: 45, successfulUploads: 3 });
+    expect(downloaded.name).toBe("Beach.jpg");
+    expect(await readFile(downloaded.path, "utf8")).toBe("photo-12");
+    expect(Object.keys(zip.files).sort()).toEqual(["Beach-edit.jpg", "Beach.jpg"]);
   });
 });

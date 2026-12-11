@@ -2,9 +2,16 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import {
   AlertCircle,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Cloud,
   CloudUpload,
+  Download,
+  Eye,
   FolderOpen,
+  HardDrive,
+  History,
+  Images,
   KeyRound,
   LoaderCircle,
   LockKeyhole,
@@ -12,6 +19,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Smartphone,
+  Search,
   Upload,
   X,
 } from "lucide-react";
@@ -22,6 +30,7 @@ import {
   requestFolderReadPermission,
   saveBackupFolder,
 } from "../lib/telegram-backup";
+import { readBackupHistory, recordBackupHistory, type BackupHistoryItem } from "../lib/backup-history";
 
 interface AuthStatus {
   passwordConfigured: boolean;
@@ -48,6 +57,28 @@ interface UploadJob {
   status: string;
   files: UploadFileStatus[];
   createdAt: string;
+  retryCount: number;
+}
+
+interface DriveFile {
+  id: number;
+  name: string;
+  size: number;
+  date: string;
+  mimeType: string;
+  hasThumbnail: boolean;
+}
+
+interface DriveFilesPage {
+  files: DriveFile[];
+  hasMore: boolean;
+  nextOffsetId: number | null;
+}
+
+interface StorageDashboard {
+  fileCount: number;
+  totalBytes: number;
+  successfulUploads: number;
 }
 
 interface TelegramDriveProps {
@@ -70,6 +101,14 @@ async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
 function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatUploadDate(value: string): string {
+  return new Intl.DateTimeFormat("id-ID", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(new Date(value));
 }
 
 function fileStatusLabel(status: UploadFileStatus["status"]): string {
@@ -104,9 +143,37 @@ function TelegramDrive({ initialFiles, onInitialFilesQueued }: TelegramDriveProp
   const [backupEnabled, setBackupEnabled] = useState(localStorage.getItem("luma-backup-enabled") === "true");
   const [backupFiles, setBackupFiles] = useState<File[]>([]);
   const [job, setJob] = useState<UploadJob | null>(null);
+  const [driveFiles, setDriveFiles] = useState<DriveFile[]>([]);
+  const [driveSearchInput, setDriveSearchInput] = useState("");
+  const [activeDriveSearch, setActiveDriveSearch] = useState("");
+  const [driveCursorStack, setDriveCursorStack] = useState<string[]>([""]);
+  const [driveNextCursor, setDriveNextCursor] = useState<number | null>(null);
+  const [driveHasMore, setDriveHasMore] = useState(false);
+  const [driveLoading, setDriveLoading] = useState(false);
+  const [driveMode, setDriveMode] = useState<"library" | "thumbnails">("library");
+  const [selectedDriveIds, setSelectedDriveIds] = useState<Set<number>>(new Set());
+  const [previewFile, setPreviewFile] = useState<DriveFile | null>(null);
+  const [storageDashboard, setStorageDashboard] = useState<StorageDashboard | null>(null);
+  const [history, setHistory] = useState<BackupHistoryItem[]>(readBackupHistory);
+  const [driveRefreshVersion, setDriveRefreshVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
+  const driveRequestId = useRef(0);
+
+  const addHistoryItem = useCallback((item: BackupHistoryItem) => {
+    recordBackupHistory(item);
+    setHistory(readBackupHistory());
+  }, []);
+
+  useEffect(() => {
+    if (!previewFile) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPreviewFile(null);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [previewFile]);
 
   const refreshTelegramStatus = useCallback(async () => {
     const status = await apiRequest<TelegramStatus>("/api/telegram/status");
@@ -190,6 +257,60 @@ function TelegramDrive({ initialFiles, onInitialFilesQueued }: TelegramDriveProp
       window.clearInterval(timer);
     };
   }, [job?.id, job?.status]);
+
+  useEffect(() => {
+    if (!auth?.authenticated || !telegram?.connected || !telegram.channel) return;
+    let active = true;
+    const requestId = ++driveRequestId.current;
+    const cursor = driveCursorStack[driveCursorStack.length - 1] ?? "";
+    const query = new URLSearchParams({ limit: "30" });
+    if (cursor) query.set("offsetId", cursor);
+    if (activeDriveSearch) query.set("search", activeDriveSearch);
+    setDriveLoading(true);
+    Promise.all([
+      apiRequest<DriveFilesPage>(`/api/telegram/files?${query.toString()}`),
+      apiRequest<StorageDashboard>("/api/telegram/files/dashboard"),
+    ]).then(([page, dashboard]) => {
+      if (!active || driveRequestId.current !== requestId) return;
+      setDriveFiles(page.files);
+      setDriveHasMore(page.hasMore);
+      setDriveNextCursor(page.nextOffsetId);
+      setStorageDashboard(dashboard);
+      setSelectedDriveIds(new Set());
+    }).catch((error: unknown) => {
+      if (active && driveRequestId.current === requestId) {
+        setErrorMessage(error instanceof Error ? error.message : String(error));
+      }
+    }).finally(() => {
+      if (active && driveRequestId.current === requestId) setDriveLoading(false);
+    });
+    return () => { active = false; };
+  }, [
+    auth?.authenticated,
+    telegram?.connected,
+    telegram?.channel,
+    driveCursorStack,
+    activeDriveSearch,
+    driveRefreshVersion,
+  ]);
+
+  useEffect(() => {
+    if (!job || !["complete", "failed", "cancelled"].includes(job.status)) return;
+    const status = job.files.some((file) => file.status === "failed")
+      ? "failed"
+      : job.files.some((file) => file.status === "cancelled")
+        ? "cancelled"
+        : "complete";
+    const action = job.retryCount > 0 ? "retry" : "upload";
+    addHistoryItem({
+      id: `${action}:${job.id}:${job.retryCount}`,
+      action,
+      name: `${job.files.length} file · ${job.files.filter((file) => file.status === "complete").length} berhasil`,
+      status,
+      createdAt: job.createdAt,
+    });
+    if (status === "complete") setDriveRefreshVersion((value) => value + 1);
+  }, [job?.id, job?.status, job?.retryCount, addHistoryItem]);
 
   const login = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -363,12 +484,122 @@ function TelegramDrive({ initialFiles, onInitialFilesQueued }: TelegramDriveProp
       setAuth((current) => current ? { ...current, authenticated: false } : current);
       setTelegram(null);
       setJob(null);
+      setDriveFiles([]);
+      setStorageDashboard(null);
       setMessage("Akun Telegram dan sesi aplikasi telah diputus.");
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }
+  };
+
+  const submitDriveSearch = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setActiveDriveSearch(driveSearchInput.trim());
+    setDriveCursorStack([""]);
+  };
+
+  const toggleDriveSelection = (id: number) => {
+    setSelectedDriveIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const downloadDriveFile = async (file: DriveFile) => {
+    setBusy(true);
+    setErrorMessage("");
+    try {
+      const response = await fetch(`/api/telegram/files/${file.id}/download`, { credentials: "same-origin" });
+      if (!response.ok) {
+        const body: unknown = await response.json().catch(() => ({}));
+        throw new Error(body && typeof body === "object" && "error" in body ? String(body.error) : "File tidak dapat diunduh.");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = file.name;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      const createdAt = new Date().toISOString();
+      addHistoryItem({
+        id: `download:${file.id}:${createdAt}`,
+        action: "download",
+        name: file.name,
+        status: "complete",
+        createdAt,
+      });
+    } catch (error) {
+      const createdAt = new Date().toISOString();
+      addHistoryItem({
+        id: `download-failed:${file.id}:${createdAt}`,
+        action: "download",
+        name: file.name,
+        status: "failed",
+        createdAt,
+      });
+      setErrorMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const downloadSelectedFiles = async () => {
+    if (!selectedDriveIds.size) return;
+    setBusy(true);
+    setErrorMessage("");
+    try {
+      const response = await fetch("/api/telegram/files/download-zip", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: Array.from(selectedDriveIds) }),
+      });
+      if (!response.ok) {
+        const body: unknown = await response.json().catch(() => ({}));
+        throw new Error(body && typeof body === "object" && "error" in body ? String(body.error) : "File terpilih tidak dapat diunduh.");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "telegram-drive.zip";
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      const createdAt = new Date().toISOString();
+      addHistoryItem({
+        id: `download-zip:${createdAt}`,
+        action: "download",
+        name: `${selectedDriveIds.size} file · telegram-drive.zip`,
+        status: "complete",
+        createdAt,
+      });
+      setSelectedDriveIds(new Set());
+    } catch (error) {
+      const createdAt = new Date().toISOString();
+      addHistoryItem({
+        id: `download-zip-failed:${createdAt}`,
+        action: "download",
+        name: `${selectedDriveIds.size} file · telegram-drive.zip`,
+        status: "failed",
+        createdAt,
+      });
+      setErrorMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const goToNextDrivePage = () => {
+    if (!driveHasMore || driveNextCursor === null) return;
+    setDriveCursorStack((previous) => [...previous, String(driveNextCursor)]);
+  };
+
+  const goToPreviousDrivePage = () => {
+    if (driveCursorStack.length <= 1) return;
+    setDriveCursorStack((previous) => previous.slice(0, -1));
   };
 
   const busyFiles = job?.files.some((file) => file.status === "queued" || file.status === "uploading");
@@ -538,7 +769,7 @@ function TelegramDrive({ initialFiles, onInitialFilesQueued }: TelegramDriveProp
                       <div className="telegram-job-heading">
                         <div><p className="eyebrow">ANTREAN UPLOAD</p><h3>{job.status.startsWith("waiting:") ? `Jeda Telegram · ${job.status.split(":")[1]} dtk` : job.status === "running" ? "Sedang mengunggah" : job.status === "complete" ? "Upload selesai" : job.status === "failed" ? "Beberapa file gagal" : job.status === "cancelled" ? "Upload dibatalkan" : "Menunggu upload"}</h3></div>
                         {busyFiles && <button className="button button-outline button-small" onClick={() => void cancelUpload()}><X size={14} />Batalkan</button>}
-                        {job.files.some((file) => file.status === "failed") && <button className="button button-outline button-small" onClick={() => void retryFailed()}><RotateCcw size={14} />Coba lagi</button>}
+                        {job.files.some((file) => file.status === "failed") && <button className="button button-outline button-small" disabled={Boolean(busyFiles)} onClick={() => void retryFailed()}><RotateCcw size={14} />Coba lagi</button>}
                       </div>
                       <div className="telegram-file-list">
                         {job.files.map((file, index) => (
@@ -555,6 +786,129 @@ function TelegramDrive({ initialFiles, onInitialFilesQueued }: TelegramDriveProp
                         ))}
                       </div>
                     </section>
+                  )}
+                  {storageDashboard && (
+                    <section className="telegram-card telegram-dashboard-card">
+                      <div className="telegram-section-heading">
+                        <span className="telegram-card-icon"><HardDrive size={19} /></span>
+                        <div><p className="eyebrow">STORAGE DASHBOARD</p><h3>Ringkasan Telegram Drive</h3></div>
+                      </div>
+                      <div className="telegram-dashboard-stats">
+                        <div><span>File di channel</span><strong>{storageDashboard.fileCount.toLocaleString("id-ID")}</strong></div>
+                        <div><span>Upload berhasil</span><strong>{storageDashboard.successfulUploads.toLocaleString("id-ID")}</strong></div>
+                        <div><span>Total ukuran</span><strong>{formatBytes(storageDashboard.totalBytes)}</strong></div>
+                      </div>
+                    </section>
+                  )}
+                  <section className="telegram-card telegram-library-card">
+                    <div className="telegram-library-heading">
+                      <div className="telegram-section-heading">
+                        <span className="telegram-card-icon"><Images size={19} /></span>
+                        <div><p className="eyebrow">FILE DI TELEGRAM</p><h3>Telegram Drive Library</h3></div>
+                      </div>
+                      <button className="button button-outline button-small" disabled={driveLoading} onClick={() => setDriveRefreshVersion((value) => value + 1)}>
+                        <RotateCcw size={14} />Segarkan
+                      </button>
+                    </div>
+                    <div className="telegram-library-toolbar">
+                      <form className="telegram-search-form" onSubmit={submitDriveSearch}>
+                        <Search size={15} />
+                        <input aria-label="Cari file Telegram" placeholder="Cari nama file" value={driveSearchInput} onChange={(event) => setDriveSearchInput(event.target.value)} />
+                        <button type="submit">Cari</button>
+                      </form>
+                      <div className="telegram-view-tabs" role="tablist" aria-label="Tampilan Telegram Drive">
+                        <button className={driveMode === "library" ? "telegram-view-tab telegram-view-tab-active" : "telegram-view-tab"} onClick={() => setDriveMode("library")}><Images size={14} />Library</button>
+                        <button className={driveMode === "thumbnails" ? "telegram-view-tab telegram-view-tab-active" : "telegram-view-tab"} onClick={() => setDriveMode("thumbnails")}><Eye size={14} />Thumbnails</button>
+                      </div>
+                    </div>
+                    <div className="telegram-selection-toolbar">
+                      <span>{driveLoading ? "Memuat file…" : `${driveFiles.length} file di halaman ini · halaman ${driveCursorStack.length}`}</span>
+                      <div>
+                        <button className="text-button" disabled={!driveFiles.length} onClick={() => setSelectedDriveIds(
+                          selectedDriveIds.size === driveFiles.length ? new Set() : new Set(driveFiles.map((file) => file.id)),
+                        )}>{selectedDriveIds.size === driveFiles.length ? "Batal pilih semua" : "Pilih halaman"}</button>
+                        {selectedDriveIds.size > 0 && (
+                          <button className="button button-dark button-small" disabled={busy || selectedDriveIds.size > 25} onClick={() => void downloadSelectedFiles()}>
+                            <Download size={14} />Unduh {selectedDriveIds.size} terpilih (ZIP)
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {selectedDriveIds.size > 25 && <p className="telegram-muted telegram-selection-limit">Pilih maksimal 25 file untuk setiap ZIP.</p>}
+                    {driveFiles.length > 0 ? driveMode === "library" ? (
+                      <div className="telegram-drive-file-list">
+                        {driveFiles.map((file) => (
+                          <div className="telegram-drive-file-row" key={file.id}>
+                            <label className="telegram-select-file" aria-label={`Pilih ${file.name}`}>
+                              <input type="checkbox" checked={selectedDriveIds.has(file.id)} onChange={() => toggleDriveSelection(file.id)} />
+                            </label>
+                            <button className="telegram-drive-file-name" onClick={() => setPreviewFile(file)} title={file.name}>
+                              <strong>{file.name}</strong><span>{formatBytes(file.size)} · {formatUploadDate(file.date)}</span>
+                            </button>
+                            <button className="telegram-icon-button" aria-label={`Preview ${file.name}`} disabled={!file.hasThumbnail} onClick={() => setPreviewFile(file)}><Eye size={15} /></button>
+                            <button className="telegram-icon-button" aria-label={`Unduh ${file.name}`} disabled={busy} onClick={() => void downloadDriveFile(file)}><Download size={15} /></button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="telegram-thumbnail-grid">
+                        {driveFiles.map((file) => (
+                          <article className="telegram-thumbnail-card" key={file.id} onDoubleClick={() => setPreviewFile(file)} tabIndex={0} onKeyDown={(event) => {
+                            if (event.key === "Enter") setPreviewFile(file);
+                          }}>
+                            <div className="telegram-thumbnail-image" onClick={() => setPreviewFile(file)}>
+                              {file.hasThumbnail ? <img src={`/api/telegram/files/${file.id}/thumbnail`} alt={file.name} loading="lazy" onError={(event) => {
+                                event.currentTarget.style.display = "none";
+                              }} /> : <Cloud size={24} />}
+                              <label className="telegram-thumbnail-select" aria-label={`Pilih ${file.name}`} onClick={(event) => event.stopPropagation()}>
+                                <input type="checkbox" checked={selectedDriveIds.has(file.id)} onChange={() => toggleDriveSelection(file.id)} />
+                              </label>
+                            </div>
+                            <div className="telegram-thumbnail-info"><strong title={file.name}>{file.name}</strong><span>{formatBytes(file.size)} · {formatUploadDate(file.date)}</span></div>
+                          </article>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="telegram-library-empty">
+                        {driveLoading ? <LoaderCircle className="spin" size={22} /> : <Cloud size={23} />}
+                        <strong>{driveLoading ? "Memuat Telegram Drive…" : activeDriveSearch ? "Tidak ada file yang cocok" : "Belum ada file di channel"}</strong>
+                        {!driveLoading && <span>{activeDriveSearch ? "Coba nama file yang berbeda." : "Pilih JPG/JPEG di atas untuk memulai backup."}</span>}
+                      </div>
+                    )}
+                    <div className="telegram-pagination">
+                      <button className="button button-outline button-small" disabled={driveCursorStack.length <= 1 || driveLoading} onClick={goToPreviousDrivePage}><ChevronLeft size={15} />Sebelumnya</button>
+                      <span>Halaman {driveCursorStack.length}</span>
+                      <button className="button button-outline button-small" disabled={!driveHasMore || driveLoading} onClick={goToNextDrivePage}>Berikutnya<ChevronRight size={15} /></button>
+                    </div>
+                    {driveMode === "thumbnails" && <p className="telegram-muted telegram-thumbnail-hint">Klik dua kali thumbnail untuk membuka preview, atau pilih beberapa file untuk diunduh sebagai ZIP.</p>}
+                  </section>
+                  <section className="telegram-card telegram-history-card">
+                    <div className="telegram-section-heading">
+                      <span className="telegram-card-icon"><History size={19} /></span>
+                      <div><p className="eyebrow">TERSIMPAN DI BROWSER INI</p><h3>Backup History</h3></div>
+                    </div>
+                    {history.length ? (
+                      <div className="telegram-history-list">
+                        {history.slice(0, 10).map((item) => (
+                          <div className="telegram-history-row" key={item.id}>
+                            <span className={`telegram-history-status telegram-history-${item.status}`} />
+                            <strong>{item.name}</strong>
+                            <span>{item.action === "upload" ? "Upload" : item.action === "retry" ? "Retry" : item.action === "download" ? "Download" : "Konversi"}</span>
+                            <time>{formatUploadDate(item.createdAt)}</time>
+                          </div>
+                        ))}
+                      </div>
+                    ) : <p className="telegram-muted">Aktivitas upload, retry, download, dan konversi akan muncul di sini.</p>}
+                  </section>
+                  {previewFile && (
+                    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setPreviewFile(null)}>
+                      <section className="telegram-preview-dialog" role="dialog" aria-modal="true" aria-label="Preview foto Telegram">
+                        <button className="modal-close" onClick={() => setPreviewFile(null)} aria-label="Tutup preview"><X size={18} /></button>
+                        {previewFile.hasThumbnail ? <img src={`/api/telegram/files/${previewFile.id}/thumbnail`} alt={previewFile.name} /> : <div className="telegram-preview-placeholder"><Cloud size={34} /><span>Thumbnail tidak tersedia</span></div>}
+                        <div className="telegram-preview-copy"><strong>{previewFile.name}</strong><span>{formatBytes(previewFile.size)} · {formatUploadDate(previewFile.date)}</span></div>
+                        <button className="button button-dark" disabled={busy} onClick={() => void downloadDriveFile(previewFile)}><Download size={15} />Unduh file</button>
+                      </section>
+                    </div>
                   )}
                   <p className="telegram-privacy-note"><ShieldCheck size={15} />Foto browser tetap lokal hingga kamu memilih upload. Sesi Telegram disimpan terenkripsi di server ini.</p>
                 </>

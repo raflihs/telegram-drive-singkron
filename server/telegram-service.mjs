@@ -1,11 +1,18 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { unlink } from "node:fs/promises";
+import { stat, unlink } from "node:fs/promises";
 import { Api, errors, TelegramClient } from "teleproto";
 import { CustomFile } from "teleproto/client/uploads";
 import { StringSession } from "teleproto/sessions";
+import JSZip from "jszip";
 
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+function requestError(message, statusCode = 400) {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  return error;
+}
 
 function isSessionPasswordNeeded(error) {
   return error instanceof errors.SessionPasswordNeededError ||
@@ -20,6 +27,13 @@ function fileNameFromMessage(message) {
   return attribute?.fileName ?? "";
 }
 
+function safeFileNameFromMessage(message) {
+  return path.posix.basename(fileNameFromMessage(message).replace(/\\/g, "/"))
+    .replace(/[\u0000-\u001f]/g, "")
+    .trim()
+    .slice(0, 255);
+}
+
 function serializeJob(job) {
   return {
     id: job.id,
@@ -28,6 +42,7 @@ function serializeJob(job) {
       name, size, status, progress, error,
     })),
     createdAt: job.createdAt,
+    retryCount: job.retryCount,
   };
 }
 
@@ -40,6 +55,7 @@ export class TelegramService {
     this.pendingAuth = null;
     this.jobs = new Map();
     this.uploadRunner = Promise.resolve();
+    this.dashboardCache = null;
   }
 
   get credentialsConfigured() {
@@ -199,6 +215,165 @@ export class TelegramService {
     });
   }
 
+  async listDriveFiles({ search = "", offsetId = "", limit = 30 } = {}) {
+    const client = await this.requireAuthorized();
+    const channel = this.getChannelPeer();
+    const normalizedSearch = String(search).trim().toLocaleLowerCase().slice(0, 100);
+    const pageSize = Math.max(1, Math.min(60, Number(limit) || 30));
+    const cursor = offsetId ? Number(offsetId) : undefined;
+    if (cursor !== undefined && (!Number.isSafeInteger(cursor) || cursor <= 0)) {
+      throw requestError("Cursor pagination Telegram tidak valid.");
+    }
+
+    const files = [];
+    let nextOffsetId;
+    let hasMore = false;
+    for await (const message of client.iterMessages(channel, {
+      limit: undefined,
+      offsetId: cursor,
+    })) {
+      const fileName = safeFileNameFromMessage(message);
+      if (!fileName) continue;
+      nextOffsetId = message.id;
+      if (normalizedSearch && !fileName.toLocaleLowerCase().includes(normalizedSearch)) continue;
+      const document = message.document;
+      files.push({
+        id: message.id,
+        name: fileName,
+        size: Number(document.size?.toString?.() ?? document.size ?? 0),
+        date: new Date(Number(message.date) * 1000).toISOString(),
+        mimeType: document.mimeType || "application/octet-stream",
+        hasThumbnail: Boolean(document.thumbs?.length),
+      });
+      if (files.length > pageSize) {
+        files.pop();
+        hasMore = true;
+        break;
+      }
+    }
+    return {
+      files,
+      hasMore,
+      nextOffsetId: hasMore ? files[files.length - 1]?.id ?? nextOffsetId : null,
+    };
+  }
+
+  async getDriveDocument(messageId) {
+    const numericId = Number(messageId);
+    if (!Number.isSafeInteger(numericId) || numericId <= 0) {
+      throw requestError("ID file Telegram tidak valid.");
+    }
+    const client = await this.requireAuthorized();
+    const messages = await client.getMessages(this.getChannelPeer(), { ids: numericId });
+    const message = messages[0];
+    if (!message?.document) {
+      const error = new Error("Dokumen tidak ditemukan di Telegram Drive.");
+      error.statusCode = 404;
+      throw error;
+    }
+    return { client, message, document: message.document };
+  }
+
+  async getDriveFileData(messageId, thumbnail = false) {
+    const { client, message, document } = await this.getDriveDocument(messageId);
+    const sizes = document.thumbs ?? [];
+    let thumb;
+    if (thumbnail) {
+      thumb = sizes.reduce((largest, current) =>
+        Number(current.size ?? 0) > Number(largest?.size ?? 0) ? current : largest,
+      undefined);
+      if (!thumb) {
+        const error = new Error("Thumbnail file ini tidak tersedia.");
+        error.statusCode = 404;
+        throw error;
+      }
+    }
+    const data = await client.downloadMedia(message, thumbnail ? { thumb } : {});
+    if (!Buffer.isBuffer(data)) throw new Error("Telegram tidak mengembalikan data file yang dapat diunduh.");
+    return {
+      data,
+      name: safeFileNameFromMessage(message) || "photo.jpg",
+      mimeType: thumbnail ? "image/jpeg" : document.mimeType || "application/octet-stream",
+      size: Number(document.size?.toString?.() ?? document.size ?? 0),
+    };
+  }
+
+  async prepareDriveFileDownload(messageId, directory) {
+    const { client, message, document } = await this.getDriveDocument(messageId);
+    const outputPath = path.join(directory, `${randomUUID()}.download`);
+    try {
+      await client.downloadMedia(message, outputPath);
+      await stat(outputPath);
+      return {
+        path: outputPath,
+        name: safeFileNameFromMessage(message) || "photo.jpg",
+        mimeType: document.mimeType || "application/octet-stream",
+      };
+    } catch (error) {
+      await unlink(outputPath).catch((cleanupError) => {
+        if (cleanupError.code !== "ENOENT") console.error("Temporary Telegram download could not be removed.", cleanupError);
+      });
+      throw error;
+    }
+  }
+
+  async downloadDriveFiles(messageIds) {
+    if (!Array.isArray(messageIds) || !messageIds.length || messageIds.length > 25) {
+      throw requestError("Pilih antara 1 sampai 25 file untuk unduhan ZIP.");
+    }
+    const uniqueIds = [...new Set(messageIds.map(String))];
+    const documents = [];
+    let totalSize = 0;
+    for (const id of uniqueIds) {
+      const { client, message, document } = await this.getDriveDocument(id);
+      const name = safeFileNameFromMessage(message) || "photo.jpg";
+      const size = Number(document.size?.toString?.() ?? document.size ?? 0);
+      totalSize += size;
+      if (totalSize > 100 * 1024 * 1024) {
+        throw requestError("Unduhan ZIP dibatasi hingga 100 MB. Pilih lebih sedikit file.", 413);
+      }
+      documents.push({ client, message, name });
+    }
+
+    const archive = new JSZip();
+    const usedNames = new Set();
+    for (const file of documents) {
+      const extension = path.extname(file.name);
+      const baseName = path.basename(file.name, extension);
+      let candidate = file.name;
+      for (let suffix = 1; usedNames.has(candidate.toLocaleLowerCase()); suffix += 1) {
+        candidate = `${baseName} (${suffix})${extension}`;
+      }
+      usedNames.add(candidate.toLocaleLowerCase());
+      const data = await file.client.downloadMedia(file.message, {});
+      if (!Buffer.isBuffer(data)) throw requestError(`File ${file.name} tidak dapat diunduh dari Telegram.`, 502);
+      archive.file(candidate, data);
+    }
+    return archive.generateAsync({ type: "nodebuffer", compression: "STORE" });
+  }
+
+  async getStorageDashboard() {
+    if (this.dashboardCache && this.dashboardCache.expiresAt > Date.now()) {
+      return this.dashboardCache.value;
+    }
+    const client = await this.requireAuthorized();
+    const channel = this.getChannelPeer();
+    let fileCount = 0;
+    let totalBytes = 0;
+    for await (const message of client.iterMessages(channel, { limit: undefined })) {
+      if (!message.document) continue;
+      fileCount += 1;
+      totalBytes += Number(message.document.size?.toString?.() ?? message.document.size ?? 0);
+    }
+    const value = {
+      fileCount,
+      totalBytes,
+      successfulUploads: fileCount,
+    };
+    this.dashboardCache = { value, expiresAt: Date.now() + 60_000 };
+    return value;
+  }
+
   async createUploadJob(files) {
     await this.requireAuthorized();
     if (!this.state.channelId) throw new Error("Buat channel Telegram Drive sebelum mengunggah.");
@@ -206,6 +381,7 @@ export class TelegramService {
       id: randomUUID(),
       status: "queued",
       createdAt: new Date().toISOString(),
+      retryCount: 0,
       cancelRequested: false,
       files: files.map((file) => ({
         path: file.path,
@@ -263,6 +439,7 @@ export class TelegramService {
     if (!retryable.length) throw new Error("Tidak ada file gagal yang dapat dicoba ulang.");
     job.cancelRequested = false;
     job.status = "queued";
+    job.retryCount += 1;
     for (const file of retryable) {
       file.status = "queued";
       file.progress = 0;
@@ -289,7 +466,7 @@ export class TelegramService {
       try {
         for await (const message of client.iterMessages(channel, { limit: undefined })) {
           if (job.cancelRequested) break;
-          const name = fileNameFromMessage(message);
+          const name = safeFileNameFromMessage(message);
           if (name) names.add(name.toLocaleLowerCase());
         }
         return names;
@@ -342,6 +519,7 @@ export class TelegramService {
             file.status = "complete";
             file.progress = 100;
             existing.add(file.name.toLocaleLowerCase());
+            this.dashboardCache = null;
             break;
           } catch (error) {
             if (job.cancelRequested) {

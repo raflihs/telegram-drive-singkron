@@ -16,6 +16,8 @@ Luma adalah aplikasi web untuk mengelola foto dan mengonversi HEIC/HEIF ke JPG. 
 - Foto, database SQLite, favorit, dan label disimpan di penyimpanan browser pada perangkat ini. File foto tidak dikirim ke server.
 - Telegram Drive: login nomor telepon, OTP, dan password 2FA; membuat channel privat; unggah JPG/JPEG berurutan dengan progress, cancel, retry file gagal, dan melewati nama file yang sudah ada.
 - Auto Backup manual dari folder pilihan; pemindaian dan unggah hanya berjalan saat tombol ditekan. Konversi HEIC dapat langsung mengantrekan JPG untuk Telegram jika opsi tersebut dipilih.
+- Telegram Drive Library dan Thumbnails dengan pencarian nama file, pagination, preview thumbnail, unduhan satu file atau ZIP hingga 100 MB, dan ringkasan penyimpanan channel.
+- Backup History tersimpan pada browser untuk aktivitas upload, retry, unduhan, konversi, dan kegagalan.
 - Sesi Telegram dienkripsi di server. UI Telegram dilindungi kata sandi aplikasi; kredensial Telegram tetap di konfigurasi server.
 
 ## Menjalankan lokal

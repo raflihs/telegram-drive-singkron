@@ -43,6 +43,7 @@ import {
 import { importPhoto } from "./lib/import-photo";
 import { filterPairedOriginals, findSimilarGroups, isSupportedImageFile } from "./lib/photo-utils";
 import TelegramDrive from "./components/TelegramDrive";
+import { recordBackupHistory } from "./lib/backup-history";
 
 type View = "overview" | "gallery" | "converter" | "telegram";
 type GalleryScope = "all" | "favorites" | "similar";
@@ -505,6 +506,7 @@ function App() {
     const names = new Set<string>();
     let converted = 0;
     let failed = 0;
+    const failedNames: string[] = [];
     const convertedFiles: File[] = [];
     for (const [index, photo] of selected.entries()) {
       setConversionProgress(`Mengonversi ${index + 1} dari ${selected.length}: ${photo.fileName}`);
@@ -525,6 +527,7 @@ function App() {
         converted += 1;
       } catch (error) {
         failed += 1;
+        failedNames.push(photo.fileName);
         console.error(`Konversi ${photo.fileName} gagal.`, error);
       }
     }
@@ -547,10 +550,35 @@ function App() {
         setPendingTelegramFiles(convertedFiles);
         changeView("telegram");
       }
+      const historyTime = new Date().toISOString();
+      if (converted) {
+        recordBackupHistory({
+          id: `convert:${historyTime}`,
+          action: "convert",
+          name: `${converted} foto HEIC dikonversi`,
+          status: "complete",
+          createdAt: historyTime,
+        });
+      }
+      failedNames.forEach((name, index) => recordBackupHistory({
+        id: `convert-failed:${historyTime}:${index}`,
+        action: "convert",
+        name,
+        status: "failed",
+        createdAt: historyTime,
+      }));
       if (failed && !converted) setErrorMessage("Konversi gagal. Pastikan file HEIC dapat dibaca oleh browser ini.");
     } catch (error) {
       console.error("Arsip JPG tidak dapat dibuat.", error);
       setConversionProgress("");
+      const historyTime = new Date().toISOString();
+      recordBackupHistory({
+        id: `convert-archive-failed:${historyTime}`,
+        action: "convert",
+        name: "Arsip hasil konversi",
+        status: "failed",
+        createdAt: historyTime,
+      });
       setErrorMessage("File JPG berhasil diproses, tetapi arsip unduhan tidak dapat dibuat.");
     }
   };

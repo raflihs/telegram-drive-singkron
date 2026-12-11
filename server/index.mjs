@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
+import { createReadStream } from "node:fs";
 import express from "express";
 import multer from "multer";
 import { mkdir, unlink } from "node:fs/promises";
@@ -158,6 +159,76 @@ app.post("/api/telegram/channel", ...authenticated, async (request, response, ne
   }
 });
 
+app.get("/api/telegram/files", ...authenticated, async (request, response, next) => {
+  try {
+    response.json(await telegram.listDriveFiles({
+      search: request.query.search,
+      offsetId: request.query.offsetId,
+      limit: request.query.limit,
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/telegram/files/dashboard", ...authenticated, async (request, response, next) => {
+  try {
+    response.json(await telegram.getStorageDashboard());
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/telegram/files/:id/thumbnail", ...authenticated, async (request, response, next) => {
+  try {
+    const file = await telegram.getDriveFileData(request.params.id, true);
+    response.setHeader("Cache-Control", "private, no-store");
+    response.type(file.mimeType).send(file.data);
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/telegram/files/:id/download", ...authenticated, async (request, response, next) => {
+  let file;
+  try {
+    file = await telegram.prepareDriveFileDownload(request.params.id, uploadDirectory);
+    response.setHeader("Cache-Control", "private, no-store");
+    response.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`);
+    response.type(file.mimeType);
+    const stream = createReadStream(file.path);
+    const cleanup = () => void unlink(file.path).catch((error) => {
+      if (error.code !== "ENOENT") console.error("Temporary Telegram download cleanup failed.", error);
+    });
+    stream.once("close", cleanup);
+    response.once("close", () => {
+      if (!stream.destroyed) stream.destroy();
+    });
+    stream.once("error", (error) => {
+      next(error);
+    });
+    stream.pipe(response);
+  } catch (error) {
+    if (file?.path) {
+      await unlink(file.path).catch((cleanupError) => {
+        if (cleanupError.code !== "ENOENT") console.error("Temporary Telegram download cleanup failed.", cleanupError);
+      });
+    }
+    next(error);
+  }
+});
+
+app.post("/api/telegram/files/download-zip", ...authenticated, async (request, response, next) => {
+  try {
+    const archive = await telegram.downloadDriveFiles(request.body?.ids);
+    response.setHeader("Cache-Control", "private, no-store");
+    response.setHeader("Content-Disposition", "attachment; filename=\"telegram-drive.zip\"");
+    response.type("application/zip").send(archive);
+  } catch (error) {
+    next(error);
+  }
+});
+
 const upload = multer({
   dest: uploadDirectory,
   limits: { fileSize: 2 * 1024 * 1024 * 1024, files: 200 },
@@ -241,7 +312,9 @@ app.get(/.*/, (request, response, next) => {
 
 app.use((error, request, response, next) => {
   if (response.headersSent) return next(error);
-  const status = error instanceof multer.MulterError || error.statusCode === 400 ? 400 : 500;
+  const status = Number.isInteger(error.statusCode) && error.statusCode >= 400 && error.statusCode <= 599
+    ? error.statusCode
+    : error instanceof multer.MulterError ? 400 : 500;
   console.error("Request failed:", error);
   response.status(status).json({
     error: error instanceof Error ? error.message : "Permintaan tidak dapat diproses.",
