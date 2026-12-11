@@ -1,6 +1,6 @@
 import exifr from "exifr";
 import { hashFileSha256 } from "./image-hash";
-import { isHeicFile, perceptualHashFromPixels } from "./photo-utils";
+import { dateFromFileName, isHeicFile, perceptualHashFromPixels } from "./photo-utils";
 import type { PhotoMedia, PhotoRecord } from "./photo-library";
 
 export interface ImportedPhoto {
@@ -102,8 +102,10 @@ export async function importPhoto(file: File): Promise<ImportedPhoto> {
   }
   const { preview, width, height, hash } = await makePreview(previewSource);
   const sha256 = await hashFileSha256(file);
+  const filenameDate = dateFromFileName(file.name);
   const dateTaken =
     dateFromExif(exif.DateTimeOriginal ?? exif.CreateDate ?? exif.ModifyDate) ??
+    (filenameDate ? `${filenameDate}T00:00:00` : null) ??
     formatLocalDate(new Date(file.lastModified));
   const make = typeof exif.Make === "string" ? exif.Make.trim() : "";
   const model = typeof exif.Model === "string" ? exif.Model.trim() : "";

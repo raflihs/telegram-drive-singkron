@@ -42,6 +42,27 @@ export function isSupportedImageFile(file: Pick<File, "name" | "type">): boolean
     /^image\/(?:jpeg|png|webp|avif)$/i.test(file.type);
 }
 
+export function dateFromFileName(fileName: string): string | null {
+  const match = /(?:^|[^0-9])(\d{4})[_-](\d{1,2})[_-](\d{1,2})(?=[_-]|$)/.exec(fileName);
+  if (!match) return null;
+  const [, yearText, monthText, dayText] = match;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  if (
+    year < 1 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) return null;
+  return `${yearText}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
 export function hammingDistance(left: string, right: string): number {
   if (left.length !== right.length) return Number.POSITIVE_INFINITY;
   let value = BigInt(`0x${left}`) ^ BigInt(`0x${right}`);

@@ -7,7 +7,9 @@ Luma adalah aplikasi web untuk mengelola foto dan mengonversi HEIC/HEIF ke JPG. 
 - Impor beberapa foto atau seluruh folder, termasuk HEIC/HEIF, JPG/JPEG, PNG, WebP, dan AVIF.
 - Jika satu pilihan impor berisi foto dengan nama dasar yang sama dan akhiran `_EDIT` serta `_ORIG`, file `_ORIG` dilewati. Jika tidak ada pasangan `_EDIT`, file `_ORIG` tetap diimpor.
 - Konversi foto HEIC/HEIF yang dipilih menjadi JPG; unduhan dikemas dalam satu file ZIP.
+- Pilih beberapa file HEIC/HEIF atau folder sumber untuk konversi; simpan JPG langsung ke folder tujuan atau gunakan ZIP, dengan rincian ukuran/resolusi dan log progres di terminal server.
 - Galeri berdasarkan tahun, bulan, dan tanggal pengambilan.
+- Galeri menampilkan thumbnail foto dari channel Telegram; jelajah tanggal memakai pola nama kamera seperti `2026_06_14_07_46_53_IMG_0429`.
 - Deteksi salinan identik menggunakan SHA-256 dan foto yang tampak mirip menggunakan perceptual hash (jarak Hamming maksimal 8).
 - Detail foto: tanggal, kamera, resolusi, ISO, focal length, ukuran file, dan GPS jika metadata menyediakannya.
 - Tandai favorit, gunakan label Keluarga, Liburan, Pekerjaan, Dokumentasi, serta buat label sendiri.
@@ -54,6 +56,7 @@ Server Node menyajikan berkas `site/` sekaligus API Telegram pada port `8787` (d
 ## Privasi dan penyimpanan
 
 - Pemrosesan gambar, perhitungan hash, dan konversi terjadi di browser. Aplikasi tidak mengunggah foto ke internet.
+- Jika API Node tersedia, log konversi mengirim nama file, ukuran, progres, dan hasil ke terminal server; konten foto tetap diproses di browser dan tidak dikirim oleh fitur log.
 - Database SQLite berjalan dengan WebAssembly dan file database-nya disimpan di IndexedDB. Blob foto asli dan preview juga disimpan di IndexedDB.
 - Data hanya tersedia pada profil browser/perangkat yang sama; build website statis tidak menyinkronkan data antarperangkat.
 - Foto baru dikirim ke Telegram hanya setelah pengguna memulai unggahan. Telegram Drive membuat channel privat dan mengirim JPG/JPEG sebagai dokumen.

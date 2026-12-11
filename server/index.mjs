@@ -116,6 +116,45 @@ app.post("/api/auth/logout", requireSameOrigin, (request, response) => {
   response.json({ authenticated: false });
 });
 
+const conversionLogEvents = new Set(["started", "file_complete", "file_failed", "completed"]);
+const conversionLogNumbers = [
+  "index", "total", "inputBytes", "outputBytes", "width", "height",
+  "durationMs", "converted", "failed",
+];
+
+app.post("/api/conversion/log", requireSameOrigin, (request, response) => {
+  const entries = request.body?.entries;
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > 25) {
+    return response.status(400).json({ error: "Batch log konversi harus berisi 1 sampai 25 entri." });
+  }
+  const sanitized = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object" || !conversionLogEvents.has(entry.event)) {
+      return response.status(400).json({ error: "Entri log konversi tidak valid." });
+    }
+    const line = { event: entry.event, at: new Date().toISOString() };
+    if (typeof entry.fileName === "string") {
+      line.fileName = path.basename(entry.fileName).replace(/[\u0000-\u001f]/g, "").slice(0, 255);
+    }
+    if (typeof entry.outputFolder === "string") {
+      line.outputFolder = entry.outputFolder.replace(/[\u0000-\u001f]/g, "").slice(0, 100);
+    }
+    if (typeof entry.error === "string") {
+      line.error = entry.error.replace(/[\u0000-\u001f]/g, "").slice(0, 500);
+    }
+    for (const key of conversionLogNumbers) {
+      if (entry[key] === undefined) continue;
+      if (!Number.isFinite(entry[key]) || entry[key] < 0) {
+        return response.status(400).json({ error: "Nilai angka pada log konversi tidak valid." });
+      }
+      line[key] = entry[key];
+    }
+    sanitized.push(line);
+  }
+  for (const entry of sanitized) console.info("[conversion]", JSON.stringify(entry));
+  response.status(204).end();
+});
+
 const authenticated = [requireSameOrigin, requireAppSession];
 app.get("/api/telegram/status", ...authenticated, async (request, response, next) => {
   try {
@@ -160,6 +199,37 @@ app.post("/api/telegram/channel", ...authenticated, async (request, response, ne
 app.post("/api/telegram/uploads/scan", ...authenticated, async (request, response, next) => {
   try {
     response.json(await telegram.scanDuplicateFilenames(request.body?.names));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/telegram/gallery/dates", ...authenticated, async (request, response, next) => {
+  try {
+    response.json(await telegram.getTelegramGalleryArchive());
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/telegram/gallery", ...authenticated, async (request, response, next) => {
+  try {
+    response.json(await telegram.listTelegramGallery({
+      search: request.query.search,
+      date: request.query.date,
+      offsetId: request.query.offsetId,
+      limit: request.query.limit,
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/telegram/gallery/:id/thumbnail", ...authenticated, async (request, response, next) => {
+  try {
+    const file = await telegram.getTelegramGalleryThumbnailData(request.params.id);
+    response.setHeader("Cache-Control", "private, no-store");
+    response.type(file.mimeType).send(file.data);
   } catch (error) {
     next(error);
   }

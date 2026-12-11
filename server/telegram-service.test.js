@@ -154,6 +154,16 @@ describe("Telegram Drive library", () => {
     temporaryDirectories.push(directory);
     const messages = [
       {
+        id: 13,
+        date: 1_800_000_000,
+        document: {
+          size: 20,
+          mimeType: "image/jpeg",
+          thumbs: [{ size: 5 }],
+          attributes: [{ className: "DocumentAttributeFilename", fileName: "2026_06_14_07_46_53_IMG_0429.jpg" }],
+        },
+      },
+      {
         id: 12,
         date: 1_800_000_000,
         document: {
@@ -228,6 +238,11 @@ describe("Telegram Drive library", () => {
       offsetId: String(firstPage.nextOffsetId),
     });
     const scan = await service.scanDuplicateFilenames(["BEACH.JPG", "new.jpg"]);
+    const galleryArchive = await service.getTelegramGalleryArchive();
+    const galleryPage = await service.listTelegramGallery({ date: "2026-06-14" });
+    const telegramPhotoDate = new Date(1_800_000_003 * 1000).toISOString().slice(0, 10);
+    const telegramPhotoPage = await service.listTelegramGallery({ date: telegramPhotoDate });
+    const galleryThumbnail = await service.getTelegramGalleryThumbnailData(9);
     const dashboard = await service.getStorageDashboard();
     const downloaded = await service.prepareDriveFileDownload(12, directory);
     const oldPhotoPreview = await service.getDriveFileData(11, true);
@@ -239,12 +254,16 @@ describe("Telegram Drive library", () => {
     expect(secondPage.files.map((file) => file.name)).toEqual(["Beach-edit.jpg"]);
     expect(secondPage.hasMore).toBe(false);
     expect(scan.duplicates).toEqual(["BEACH.JPG"]);
+    expect(galleryArchive.archive["2026"]["06"]["14"]).toBe(1);
+    expect(galleryPage.files.map((file) => file.name)).toEqual(["2026_06_14_07_46_53_IMG_0429.jpg"]);
+    expect(telegramPhotoPage.files.map((file) => file.name)).toContain(`Photo_${telegramPhotoDate.replace(/-/g, "_")}_9.jpg`);
+    expect(galleryThumbnail.data.toString()).toBe("photo-9");
     expect(dashboard).toEqual({
-      messageCount: 6,
-      fileCount: 4,
-      totalBytes: 118,
-      photoCount: 4,
-      photoBytes: 85,
+      messageCount: 7,
+      fileCount: 5,
+      totalBytes: 138,
+      photoCount: 5,
+      photoBytes: 105,
       otherFileCount: 1,
     });
     expect(downloaded.name).toBe("Beach.jpg");

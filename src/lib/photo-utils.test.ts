@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { hashFileSha256 } from "./image-hash";
-import { filterPairedOriginals, findSimilarGroups, hammingDistance, isSupportedImageFile } from "./photo-utils";
+import { dateFromFileName, filterPairedOriginals, findSimilarGroups, hammingDistance, isSupportedImageFile } from "./photo-utils";
 
 function file(name: string): File {
   return new File(["photo"], name, { type: "image/heic" });
@@ -36,6 +36,15 @@ describe("supported image detection", () => {
     expect(isSupportedImageFile({ name: "photo.jpeg", type: "" })).toBe(true);
     expect(isSupportedImageFile({ name: "photo.heic", type: "" })).toBe(true);
     expect(isSupportedImageFile({ name: "notes.txt", type: "" })).toBe(false);
+  });
+});
+
+describe("dates in filenames", () => {
+  it("extracts a valid date from camera-style names and rejects invalid dates", () => {
+    expect(dateFromFileName("2026_06_14_07_46_53_IMG_0429.HEIC")).toBe("2026-06-14");
+    expect(dateFromFileName("IMG_2024-02-29_EDIT.jpg")).toBe("2024-02-29");
+    expect(dateFromFileName("2026_02_30_IMG_0429.jpg")).toBeNull();
+    expect(dateFromFileName("IMG_0429.jpg")).toBeNull();
   });
 });
 

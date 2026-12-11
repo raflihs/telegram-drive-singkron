@@ -41,12 +41,37 @@ import {
   type PhotoTag,
 } from "./lib/photo-library";
 import { importPhoto } from "./lib/import-photo";
-import { filterPairedOriginals, findSimilarGroups, isSupportedImageFile } from "./lib/photo-utils";
+import { dateFromFileName, filterPairedOriginals, findSimilarGroups, isHeicFile, isSupportedImageFile } from "./lib/photo-utils";
 import TelegramDrive from "./components/TelegramDrive";
+import TelegramGallery from "./components/TelegramGallery";
 import { recordBackupHistory } from "./lib/backup-history";
 
 type View = "overview" | "gallery" | "converter" | "telegram";
 type GalleryScope = "all" | "favorites" | "similar";
+type ConversionDetail = {
+  fileName: string;
+  status: "complete" | "failed";
+  inputBytes: number;
+  outputBytes?: number;
+  width: number;
+  height: number;
+  message?: string;
+};
+type ConversionLogEntry = {
+  event: "started" | "file_complete" | "file_failed" | "completed";
+  fileName?: string;
+  index?: number;
+  total?: number;
+  inputBytes?: number;
+  outputBytes?: number;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+  outputFolder?: string;
+  converted?: number;
+  failed?: number;
+  error?: string;
+};
 
 const MONTH_NAMES = Array.from({ length: 12 }, (_, index) =>
   new Intl.DateTimeFormat("id-ID", { month: "long" }).format(new Date(2026, index, 1)),
@@ -69,6 +94,73 @@ function formatFileSize(bytes: number): string {
 
 function fileDateParts(dateTaken: string): { year: string; month: string; day: string } {
   return { year: dateTaken.slice(0, 4), month: dateTaken.slice(5, 7), day: dateTaken.slice(8, 10) };
+}
+
+function photoNavigationDate(photo: PhotoRecord): string {
+  const filenameDate = dateFromFileName(photo.fileName);
+  return filenameDate ? `${filenameDate}T00:00:00` : photo.dateTaken;
+}
+
+async function uniqueJpegName(
+  directory: FileSystemDirectoryHandle | null,
+  desiredName: string,
+  reservedNames: Set<string>,
+): Promise<string> {
+  const extension = ".jpg";
+  const baseName = desiredName.replace(/\.jpg$/i, "");
+  let candidate = `${baseName}${extension}`;
+  let suffix = 1;
+  while (true) {
+    if (reservedNames.has(candidate.toLocaleLowerCase())) {
+      candidate = `${baseName} (${suffix})${extension}`;
+      suffix += 1;
+      continue;
+    }
+    if (!directory) return candidate;
+    try {
+      await directory.getFileHandle(candidate);
+      candidate = `${baseName} (${suffix})${extension}`;
+      suffix += 1;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "NotFoundError") return candidate;
+      if (error instanceof DOMException && error.name === "TypeMismatchError") {
+        candidate = `${baseName} (${suffix}).jpg`;
+        suffix += 1;
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+async function postConversionLogs(entries: ConversionLogEntry[]): Promise<void> {
+  const response = await fetch("/api/conversion/log", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ entries }),
+  });
+  if (!response.ok) {
+    throw new Error(`Log terminal gagal dikirim (${response.status}).`);
+  }
+}
+
+async function saveJpegToDirectory(
+  directory: FileSystemDirectoryHandle,
+  fileName: string,
+  data: Blob,
+): Promise<void> {
+  const fileHandle = await directory.getFileHandle(fileName, { create: true });
+  const writable = await fileHandle.createWritable();
+  try {
+    await writable.write(data);
+    await writable.close();
+  } catch (error) {
+    await writable.abort().catch((abortError: unknown) => {
+      console.warn(`File sementara ${fileName} tidak dapat dibatalkan.`, abortError);
+    });
+    throw error;
+  }
 }
 
 function PhotoPreview({
@@ -167,7 +259,7 @@ function PhotoCard({
           <p className="photo-card-name" title={photo.fileName}>{photo.fileName}</p>
           <span className="photo-file-size">{formatFileSize(photo.fileSize)}</span>
         </div>
-        <p className="photo-card-date">{formatDate(photo.dateTaken)}</p>
+        <p className="photo-card-date">{formatDate(photoNavigationDate(photo))}</p>
         <div className="photo-card-tags">
           {photo.tags.map((tagName) => {
             const tag = tags.find((item) => item.name === tagName);
@@ -266,6 +358,8 @@ function PhotoDetails({
 function App() {
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
+  const converterFileInput = useRef<HTMLInputElement>(null);
+  const converterFolderInput = useRef<HTMLInputElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const [view, setView] = useState<View>("overview");
   const [scope, setScope] = useState<GalleryScope>("all");
@@ -277,6 +371,9 @@ function App() {
   const [selectedDate, setSelectedDate] = useState("");
   const [selectedPhoto, setSelectedPhoto] = useState<PhotoRecord | null>(null);
   const [selectedForConversion, setSelectedForConversion] = useState<Set<string>>(new Set());
+  const [conversionOutputDirectory, setConversionOutputDirectory] = useState<FileSystemDirectoryHandle | null>(null);
+  const [conversionDetails, setConversionDetails] = useState<ConversionDetail[]>([]);
+  const [terminalLogWarning, setTerminalLogWarning] = useState(false);
   const [uploadConverted, setUploadConverted] = useState(false);
   const [pendingTelegramFiles, setPendingTelegramFiles] = useState<File[]>([]);
   const [loading, setLoading] = useState(true);
@@ -342,7 +439,7 @@ function App() {
   const dateArchive = useMemo(() => {
     const archive = new Map<string, Map<string, Map<string, number>>>();
     for (const photo of photos) {
-      const { year, month, day } = fileDateParts(photo.dateTaken);
+      const { year, month, day } = fileDateParts(photoNavigationDate(photo));
       const yearMap = archive.get(year) ?? new Map<string, Map<string, number>>();
       const monthMap = yearMap.get(month) ?? new Map<string, number>();
       monthMap.set(day, (monthMap.get(day) ?? 0) + 1);
@@ -355,7 +452,7 @@ function App() {
   const visiblePhotos = useMemo(() => {
     const normalizedSearch = search.trim().toLocaleLowerCase();
     return photos.filter((photo) => {
-      const { year, month, day } = fileDateParts(photo.dateTaken);
+      const { year, month, day } = fileDateParts(photoNavigationDate(photo));
       if (scope === "favorites" && !photo.isFavorite) return false;
       if (scope === "similar" && !similarKindById.has(photo.id)) return false;
       if (selectedDate && !`${year}-${month}-${day}`.startsWith(selectedDate)) return false;
@@ -381,7 +478,7 @@ function App() {
     window.setTimeout(() => setNotice(""), 5000);
   };
 
-  const importFiles = async (inputFiles: FileList | File[]) => {
+  const importFiles = async (inputFiles: FileList | File[], returnView: View = "gallery") => {
     if (importProgress) return;
     const chosen = Array.from(inputFiles);
     const accepted = chosen.filter(isSupportedImageFile);
@@ -423,7 +520,7 @@ function App() {
       if (records.length) await insertPhotos(records);
       await reloadLibrary();
       setImportProgress("");
-      setView("gallery");
+      setView(returnView);
       setScope("all");
       showNotice(
         `${imported} foto ditambahkan${filtered.skippedOriginals ? ` · ${filtered.skippedOriginals} file _ORIG dilewati` : ""}${failed ? ` · ${failed} file gagal dibaca` : ""}.`,
@@ -490,10 +587,32 @@ function App() {
     );
   };
 
+  const chooseConversionOutputFolder = async () => {
+    const picker = (window as Window & {
+      showDirectoryPicker?: (options?: { mode: "readwrite" }) => Promise<FileSystemDirectoryHandle>;
+    }).showDirectoryPicker;
+    if (!picker) {
+      setErrorMessage("Browser ini belum mendukung pemilihan folder tujuan. Hasil tetap dapat diunduh sebagai ZIP.");
+      return;
+    }
+    try {
+      const directory = await picker({ mode: "readwrite" });
+      setConversionOutputDirectory(directory);
+      setErrorMessage("");
+      setConversionDetails([]);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      console.error("Folder tujuan konversi tidak dapat dipilih.", error);
+      setErrorMessage(error instanceof Error ? error.message : "Folder tujuan tidak dapat dibuka.");
+    }
+  };
+
   const convertSelected = async () => {
     const selected = heicPhotos.filter((photo) => selectedForConversion.has(photo.id));
     if (!selected.length) return;
     setErrorMessage("");
+    setConversionDetails([]);
+    setTerminalLogWarning(false);
     let heicTo: typeof import("heic-to").heicTo;
     try {
       ({ heicTo } = await import("heic-to"));
@@ -508,32 +627,91 @@ function App() {
     let failed = 0;
     const failedNames: string[] = [];
     const convertedFiles: File[] = [];
+    const details: ConversionDetail[] = [];
+    const logBuffer: ConversionLogEntry[] = [];
+    let terminalLoggingAvailable = true;
+    const flushTerminalLogs = async () => {
+      if (!terminalLoggingAvailable || !logBuffer.length) return;
+      const batch = logBuffer.splice(0, logBuffer.length);
+      try {
+        await postConversionLogs(batch);
+      } catch (error) {
+        terminalLoggingAvailable = false;
+        setTerminalLogWarning(true);
+        console.error("Log konversi tidak dapat dikirim ke terminal server.", error);
+      }
+    };
+    logBuffer.push({
+      event: "started",
+      total: selected.length,
+      outputFolder: conversionOutputDirectory?.name ?? "unduhan ZIP",
+    });
+    await flushTerminalLogs();
+
     for (const [index, photo] of selected.entries()) {
+      const startedAt = performance.now();
       setConversionProgress(`Mengonversi ${index + 1} dari ${selected.length}: ${photo.fileName}`);
       try {
         const media = await getPhotoMedia(photo.id);
         if (!media) throw new Error("File asli foto tidak ditemukan di penyimpanan lokal.");
         const jpg = await heicTo({ blob: media.source, type: "image/jpeg", quality: 0.98 });
         const baseName = photo.fileName.replace(/\.(heic|heif)$/i, "");
-        let outputName = `${baseName}.jpg`;
-        let suffix = 1;
-        while (names.has(outputName.toLocaleLowerCase())) {
-          outputName = `${baseName} (${suffix}).jpg`;
-          suffix += 1;
-        }
+        const outputName = await uniqueJpegName(conversionOutputDirectory, `${baseName}.jpg`, names);
+        if (conversionOutputDirectory) await saveJpegToDirectory(conversionOutputDirectory, outputName, jpg);
+        else zip.file(outputName, jpg);
         names.add(outputName.toLocaleLowerCase());
-        zip.file(outputName, jpg);
         convertedFiles.push(new File([jpg], outputName, { type: "image/jpeg" }));
         converted += 1;
+        details.push({
+          fileName: outputName,
+          status: "complete",
+          inputBytes: photo.fileSize,
+          outputBytes: jpg.size,
+          width: photo.width,
+          height: photo.height,
+        });
+        logBuffer.push({
+          event: "file_complete",
+          fileName: photo.fileName,
+          index: index + 1,
+          total: selected.length,
+          inputBytes: photo.fileSize,
+          outputBytes: jpg.size,
+          width: photo.width,
+          height: photo.height,
+          durationMs: Math.round(performance.now() - startedAt),
+        });
       } catch (error) {
         failed += 1;
         failedNames.push(photo.fileName);
+        const message = error instanceof Error ? error.message : String(error);
+        details.push({
+          fileName: photo.fileName,
+          status: "failed",
+          inputBytes: photo.fileSize,
+          width: photo.width,
+          height: photo.height,
+          message,
+        });
+        logBuffer.push({
+          event: "file_failed",
+          fileName: photo.fileName,
+          index: index + 1,
+          total: selected.length,
+          inputBytes: photo.fileSize,
+          width: photo.width,
+          height: photo.height,
+          durationMs: Math.round(performance.now() - startedAt),
+          error: message,
+        });
         console.error(`Konversi ${photo.fileName} gagal.`, error);
       }
+      setConversionDetails([...details]);
+      if (logBuffer.length >= 5) await flushTerminalLogs();
     }
 
     try {
-      if (converted) {
+      if (converted && !conversionOutputDirectory) {
         setConversionProgress("Membuat arsip JPG…");
         const archive = await zip.generateAsync({ type: "blob", compression: "DEFLATE" });
         const url = URL.createObjectURL(archive);
@@ -543,9 +721,17 @@ function App() {
         anchor.click();
         URL.revokeObjectURL(url);
       }
+      logBuffer.push({
+        event: "completed",
+        converted,
+        failed,
+        total: selected.length,
+        outputFolder: conversionOutputDirectory?.name ?? "unduhan ZIP",
+      });
+      await flushTerminalLogs();
       setConversionProgress("");
       setSelectedForConversion(new Set());
-      showNotice(`${converted} foto berhasil dikonversi${failed ? ` · ${failed} foto gagal` : ""}.`);
+      showNotice(`${converted} JPG berhasil dibuat${conversionOutputDirectory ? ` di ${conversionOutputDirectory.name}` : " dan dikemas dalam ZIP"}${failed ? ` · ${failed} foto gagal` : ""}.`);
       if (uploadConverted && convertedFiles.length) {
         setPendingTelegramFiles(convertedFiles);
         changeView("telegram");
@@ -555,7 +741,7 @@ function App() {
         recordBackupHistory({
           id: `convert:${historyTime}`,
           action: "convert",
-          name: `${converted} foto HEIC dikonversi`,
+          name: `${converted} foto HEIC dikonversi${conversionOutputDirectory ? ` ke ${conversionOutputDirectory.name}` : ""}`,
           status: "complete",
           createdAt: historyTime,
         });
@@ -567,19 +753,21 @@ function App() {
         status: "failed",
         createdAt: historyTime,
       }));
-      if (failed && !converted) setErrorMessage("Konversi gagal. Pastikan file HEIC dapat dibaca oleh browser ini.");
+      if (failed && !converted) {
+        setErrorMessage("Konversi atau penyimpanan gagal untuk semua file. Periksa detail hasil dan coba lagi.");
+      }
     } catch (error) {
-      console.error("Arsip JPG tidak dapat dibuat.", error);
+      console.error("Hasil konversi tidak dapat disiapkan.", error);
       setConversionProgress("");
       const historyTime = new Date().toISOString();
       recordBackupHistory({
         id: `convert-archive-failed:${historyTime}`,
         action: "convert",
-        name: "Arsip hasil konversi",
+        name: conversionOutputDirectory ? "Penyimpanan folder hasil konversi" : "Arsip hasil konversi",
         status: "failed",
         createdAt: historyTime,
       });
-      setErrorMessage("File JPG berhasil diproses, tetapi arsip unduhan tidak dapat dibuat.");
+      setErrorMessage("Hasil JPG tidak dapat disimpan atau diunduh. Periksa detail dan coba lagi.");
     }
   };
 
@@ -630,7 +818,7 @@ function App() {
     view === "overview"
       ? "Satu rumah untuk semua foto, detail, dan kenangan yang ingin kamu simpan."
       : view === "converter"
-        ? "Pilih foto HEIC, lalu unduh semua hasilnya dalam satu arsip."
+        ? "Pilih foto HEIC, tentukan folder tujuan JPG, atau unduh hasilnya sebagai ZIP."
         : view === "telegram"
           ? "Unggah foto JPG/JPEG ke channel privat Telegram Drive."
         : "Jelajahi momen berdasarkan waktu, kamera, atau label favoritmu.";
@@ -665,6 +853,37 @@ function App() {
         multiple
         onChange={(event) => {
           if (event.target.files) void importFiles(event.target.files);
+          event.target.value = "";
+        }}
+      />
+      <input
+        ref={converterFileInput}
+        className="visually-hidden"
+        type="file"
+        aria-label="Pilih foto HEIC atau HEIF untuk dikonversi"
+        multiple
+        accept="image/heic,image/heif,.heic,.heif"
+        onChange={(event) => {
+          if (event.target.files) void importFiles(event.target.files, "converter");
+          event.target.value = "";
+        }}
+      />
+      <input
+        ref={(element) => {
+          converterFolderInput.current = element;
+          element?.setAttribute("webkitdirectory", "");
+          element?.setAttribute("directory", "");
+        }}
+        className="visually-hidden"
+        type="file"
+        aria-label="Pilih folder foto HEIC atau HEIF untuk dikonversi"
+        multiple
+        onChange={(event) => {
+          if (event.target.files) {
+            const heicFiles = Array.from(event.target.files).filter(isHeicFile);
+            if (heicFiles.length) void importFiles(heicFiles, "converter");
+            else setErrorMessage("Folder yang dipilih tidak berisi foto HEIC/HEIF.");
+          }
           event.target.value = "";
         }}
       />
@@ -764,7 +983,7 @@ function App() {
         <header className="topbar">
           <div className="breadcrumb"><span>Ruang foto</span><span className="breadcrumb-dot">/</span><strong>{view === "converter" ? "Konversi" : view === "overview" ? "Ringkasan" : view === "telegram" ? "Telegram Drive" : "Galeri"}</strong></div>
           <div className="topbar-actions">
-            <span className="local-status"><span />{view === "telegram" ? "Upload manual" : "Tersimpan di perangkat"}</span>
+            <span className="local-status"><span />{view === "telegram" ? "Upload manual" : view === "gallery" ? "Perangkat + Telegram" : "Tersimpan di perangkat"}</span>
             {view !== "telegram" && <button className="button button-dark button-small" onClick={() => folderInput.current?.click()}><FolderOpen size={16} />Impor folder</button>}
           </div>
         </header>
@@ -908,6 +1127,7 @@ function App() {
                 </div>
               )}
               {visiblePhotos.length > 0 && <p className="results-note">{formatNumber(visiblePhotos.length)} foto ditampilkan</p>}
+              <TelegramGallery onOpenTelegram={() => changeView("telegram")} />
             </>
           )}
 
@@ -915,8 +1135,31 @@ function App() {
             <>
               <section className="converter-info">
                 <div className="converter-icon"><Aperture size={21} /></div>
-                <div><strong>Konversi tetap di perangkatmu</strong><p>Pilih hasil EDIT yang sudah diimpor. File ORIG pasangannya otomatis dilewati saat impor.</p></div>
+                <div><strong>Konversi tetap di perangkatmu</strong><p>Foto diproses di browser; terminal API mencatat nama, ukuran, dan progres. Pilih file/folder HEIC/HEIF; pasangan _ORIG dilewati.</p></div>
                 <span className="converter-format">HEIC <ArrowRight size={13} /> JPG</span>
+              </section>
+              <section className="converter-destination">
+                <div className="converter-destination-copy">
+                  <FolderOpen size={17} />
+                  <div><strong>Folder hasil</strong><span>{conversionOutputDirectory ? conversionOutputDirectory.name : "Belum dipilih · hasil akan diunduh sebagai ZIP"}</span></div>
+                </div>
+                <div className="converter-destination-actions">
+                  <button className="button button-outline button-small" disabled={Boolean(conversionProgress)} onClick={() => void chooseConversionOutputFolder()}>
+                    <FolderOpen size={14} />Pilih folder tujuan
+                  </button>
+                  {conversionOutputDirectory && (
+                    <button className="text-button" disabled={Boolean(conversionProgress)} onClick={() => {
+                      setConversionOutputDirectory(null);
+                      setConversionDetails([]);
+                    }}>Gunakan ZIP</button>
+                  )}
+                  <button className="button button-dark button-small" disabled={Boolean(importProgress || conversionProgress)} onClick={() => converterFileInput.current?.click()}>
+                    <Images size={14} />Pilih foto HEIC
+                  </button>
+                  <button className="button button-dark button-small" disabled={Boolean(importProgress || conversionProgress)} onClick={() => converterFolderInput.current?.click()}>
+                    <FolderOpen size={14} />Pilih folder sumber
+                  </button>
+                </div>
               </section>
               {heicPhotos.length > 0 ? (
                 <>
@@ -940,7 +1183,7 @@ function App() {
                     ))}
                   </div>
                   <div className="conversion-footer">
-                    <div><strong>{selectedForConversion.size ? `${selectedForConversion.size} foto siap dikonversi` : "Pilih foto HEIC untuk mulai"}</strong><span>Hasil diunduh sebagai satu file ZIP berisi JPG.</span>
+                    <div><strong>{selectedForConversion.size ? `${selectedForConversion.size} foto siap dikonversi` : "Pilih foto HEIC untuk mulai"}</strong><span>{conversionOutputDirectory ? `JPG disimpan satu per satu ke folder ${conversionOutputDirectory.name}.` : "Hasil akan diunduh sebagai satu file ZIP berisi JPG."}</span><span>Resolusi asli dipertahankan; kualitas JPEG 98%.</span>
                       <label className="convert-upload-option"><input type="checkbox" checked={uploadConverted} onChange={(event) => setUploadConverted(event.target.checked)} /><CloudUpload size={14} />Unggah hasil konversi ke Telegram</label>
                     </div>
                     <button className="button button-coral" disabled={!selectedForConversion.size || Boolean(conversionProgress)} onClick={() => void convertSelected()}>
@@ -952,9 +1195,38 @@ function App() {
                 <div className="empty-panel empty-panel-converter">
                   <div className="empty-icon"><Archive size={24} /></div>
                   <h3>Belum ada file HEIC</h3>
-                  <p>Impor folder foto dari iPhone atau kamera yang berisi file .HEIC / .HEIF. Foto JPEG dan format lain tetap bisa disimpan di galeri.</p>
-                  <button className="button button-outline" onClick={() => folderInput.current?.click()}><FolderOpen size={16} />Pilih folder foto</button>
+                  <p>Pilih beberapa file foto HEIC/HEIF langsung atau impor folder sumber untuk memulai.</p>
+                  <div className="converter-empty-actions">
+                    <button className="button button-outline" onClick={() => converterFileInput.current?.click()}><Images size={16} />Pilih foto</button>
+                    <button className="button button-outline" onClick={() => converterFolderInput.current?.click()}><FolderOpen size={16} />Pilih folder</button>
+                  </div>
                 </div>
+              )}
+              {terminalLogWarning && <div className="converter-log-warning" role="status">Konversi tetap selesai, tetapi log tidak dapat dikirim ke terminal server. Pastikan API Luma berjalan.</div>}
+              {conversionDetails.length > 0 && (
+                <section className="conversion-details">
+                  <div className="conversion-details-heading">
+                    <div><p className="eyebrow">RINCIAN HASIL</p><h3>Detail konversi</h3></div>
+                    <span>{formatNumber(conversionDetails.filter((item) => item.status === "complete").length)} berhasil · {formatNumber(conversionDetails.filter((item) => item.status === "failed").length)} gagal</span>
+                  </div>
+                  <div className="conversion-details-list">
+                    {conversionDetails.map((detail, index) => (
+                      <div className="conversion-detail-row" key={`${detail.fileName}-${index}`}>
+                        <span className={`conversion-detail-status${detail.status === "failed" ? " conversion-detail-failed" : ""}`}>
+                          {detail.status === "complete" ? <Check size={13} /> : <Info size={13} />}
+                        </span>
+                        <div className="conversion-detail-file">
+                          <strong title={detail.fileName}>{detail.fileName}</strong>
+                          <span>{detail.width} × {detail.height} px · {formatFileSize(detail.inputBytes)} → {detail.outputBytes === undefined ? "—" : formatFileSize(detail.outputBytes)}</span>
+                          {detail.message && <small>{detail.message}</small>}
+                        </div>
+                        <span className={`conversion-detail-label${detail.status === "failed" ? " conversion-detail-label-failed" : ""}`}>
+                          {detail.status === "complete" ? "Selesai" : "Gagal"}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
               )}
             </>
           )}
@@ -965,7 +1237,7 @@ function App() {
               onInitialFilesQueued={clearPendingTelegramFiles}
             />
           )}
-          <footer className="page-footer"><span>luma.</span><span>Kenanganmu tetap milikmu.</span><span><CloudOff size={14} />{view === "telegram" ? "Unggah hanya sesuai pilihanmu" : "Semua proses lokal"}</span></footer>
+          <footer className="page-footer"><span>luma.</span><span>Kenanganmu tetap milikmu.</span><span><CloudOff size={14} />{view === "telegram" ? "Unggah hanya sesuai pilihanmu" : view === "gallery" ? "Telegram opsional" : "Semua proses lokal"}</span></footer>
         </div>
       </main>
       {selectedPhoto && <PhotoDetails photo={selectedPhoto} onClose={() => setSelectedPhoto(null)} onDelete={() => void removePhoto(selectedPhoto)} />}

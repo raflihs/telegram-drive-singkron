@@ -34,6 +34,66 @@ function safeFileNameFromMessage(message) {
     .slice(0, 255);
 }
 
+function dateFromFileName(fileName) {
+  const match = /(?:^|[^0-9])(\d{4})[_-](\d{1,2})[_-](\d{1,2})(?=[_-]|$)/.exec(fileName);
+  if (!match) return null;
+  const [, yearText, monthText, dayText] = match;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  if (
+    year < 1 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) return null;
+  return `${yearText}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function messageDateKey(message) {
+  const timestamp = Number(message.date);
+  if (!Number.isFinite(timestamp)) return null;
+  return new Date(timestamp * 1000).toISOString().slice(0, 10);
+}
+
+function telegramSizeBytes(size) {
+  return Number(
+    size.size?.toString?.() ??
+    size.size ??
+    size.bytes?.length ??
+    size.sizes?.[size.sizes.length - 1] ??
+    0,
+  );
+}
+
+function telegramImageInfo(message) {
+  const document = message.document;
+  const fileName = safeFileNameFromMessage(message);
+  const isImageDocument = Boolean(document && (
+    /\.(?:jpe?g|png|webp|avif|heic|heif)$/i.test(fileName) ||
+    document.mimeType?.startsWith("image/")
+  ));
+  if (!message.photo && !isImageDocument) return null;
+
+  const dateKey = dateFromFileName(fileName) ?? messageDateKey(message);
+  const name = fileName || `Photo_${(dateKey ?? "unknown").replace(/-/g, "_")}_${message.id}.jpg`;
+  const sizes = message.photo?.sizes ?? document?.thumbs ?? [];
+  const size = Number(document?.size?.toString?.() ?? document?.size ?? 0) ||
+    sizes.reduce((largest, current) => Math.max(largest, telegramSizeBytes(current)), 0);
+  return {
+    name,
+    dateKey,
+    sizes,
+    size,
+    mimeType: document?.mimeType || "image/jpeg",
+  };
+}
+
 function makeTelegramThumbnailFile(file) {
   return {
     name: `${path.basename(file.name, path.extname(file.name))}-preview.jpg`,
@@ -67,6 +127,7 @@ export class TelegramService {
     this.jobs = new Map();
     this.uploadRunner = Promise.resolve();
     this.dashboardCache = null;
+    this.telegramGalleryArchiveCache = null;
   }
 
   get credentialsConfigured() {
@@ -262,6 +323,7 @@ export class TelegramService {
     this.state.ownerId = String(user.id);
     this.state.session = client.session.save();
     this.dashboardCache = null;
+    this.telegramGalleryArchiveCache = null;
     await this.store.write(this.state);
   }
 
@@ -319,6 +381,101 @@ export class TelegramService {
       hasMore,
       nextOffsetId: hasMore ? files[files.length - 1]?.id ?? nextOffsetId : null,
     };
+  }
+
+  async getTelegramGalleryArchive() {
+    if (this.telegramGalleryArchiveCache && this.telegramGalleryArchiveCache.expiresAt > Date.now()) {
+      return this.telegramGalleryArchiveCache.value;
+    }
+    const client = await this.requireAuthorized();
+    const archive = {};
+    for await (const message of client.iterMessages(this.getChannelPeer(), { limit: undefined })) {
+      const image = telegramImageInfo(message);
+      if (!image?.dateKey) continue;
+      const [year, month, day] = image.dateKey.split("-");
+      archive[year] ??= {};
+      archive[year][month] ??= {};
+      archive[year][month][day] = (archive[year][month][day] ?? 0) + 1;
+    }
+    const value = { archive };
+    this.telegramGalleryArchiveCache = { value, expiresAt: Date.now() + 60_000 };
+    return value;
+  }
+
+  async listTelegramGallery({ search = "", date = "", offsetId = "", limit = 36 } = {}) {
+    const client = await this.requireAuthorized();
+    const normalizedSearch = String(search).trim().toLocaleLowerCase().slice(0, 100);
+    const normalizedDate = String(date).trim();
+    if (normalizedDate && !/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(normalizedDate)) {
+      throw requestError("Filter tanggal galeri Telegram tidak valid.");
+    }
+    const pageSize = Math.max(1, Math.min(60, Number(limit) || 36));
+    const cursor = offsetId ? Number(offsetId) : undefined;
+    if (cursor !== undefined && (!Number.isSafeInteger(cursor) || cursor <= 0)) {
+      throw requestError("Cursor pagination Telegram tidak valid.");
+    }
+    const files = [];
+    let hasMore = false;
+    for await (const message of client.iterMessages(this.getChannelPeer(), {
+      limit: undefined,
+      offsetId: cursor,
+    })) {
+      const image = telegramImageInfo(message);
+      if (!image || (normalizedSearch && !image.name.toLocaleLowerCase().includes(normalizedSearch))) continue;
+      if (normalizedDate && !image.dateKey?.startsWith(normalizedDate)) continue;
+      if (files.length === pageSize) {
+        hasMore = true;
+        break;
+      }
+      files.push({
+        id: message.id,
+        name: image.name,
+        size: image.size,
+        date: image.dateKey ?? messageDateKey(message) ?? "",
+        mimeType: image.mimeType,
+        hasThumbnail: image.sizes.some((size) =>
+          size.className !== "PhotoPathSize" && size.className !== "PhotoSizeEmpty",
+        ) || image.size <= 2 * 1024 * 1024,
+      });
+    }
+    return {
+      files,
+      hasMore,
+      nextOffsetId: hasMore ? files[files.length - 1]?.id ?? null : null,
+    };
+  }
+
+  async getTelegramGalleryThumbnailData(messageId) {
+    const numericId = Number(messageId);
+    if (!Number.isSafeInteger(numericId) || numericId <= 0) {
+      throw requestError("ID foto Telegram tidak valid.");
+    }
+    const client = await this.requireAuthorized();
+    const messages = await client.getMessages(this.getChannelPeer(), { ids: numericId });
+    const message = messages[0];
+    const image = message && telegramImageInfo(message);
+    if (!message || !image) {
+      const error = new Error("Foto tidak ditemukan di Telegram Drive.");
+      error.statusCode = 404;
+      throw error;
+    }
+    const thumbnail = image.sizes
+      .filter((size) => size.className !== "PhotoPathSize" && size.className !== "PhotoSizeEmpty")
+      .reduce((smallest, current) => {
+        const currentSize = telegramSizeBytes(current);
+        const smallestSize = smallest ? telegramSizeBytes(smallest) : Number.POSITIVE_INFINITY;
+        return currentSize < smallestSize ? current : smallest;
+      }, undefined);
+    if (!thumbnail && image.size > 2 * 1024 * 1024) {
+      const error = new Error("Thumbnail foto ini tidak tersedia.");
+      error.statusCode = 404;
+      throw error;
+    }
+    const data = await client.downloadMedia(message, thumbnail ? { thumb: thumbnail } : {});
+    if (!Buffer.isBuffer(data) || !data.length) {
+      throw requestError("Telegram tidak mengembalikan thumbnail foto.", 502);
+    }
+    return { data, mimeType: "image/jpeg" };
   }
 
   async getDriveDocument(messageId) {
@@ -641,6 +798,7 @@ export class TelegramService {
             file.progress = 100;
             existing.add(file.name.toLocaleLowerCase());
             this.dashboardCache = null;
+            this.telegramGalleryArchiveCache = null;
             break;
           } catch (error) {
             if (job.cancelRequested) {
