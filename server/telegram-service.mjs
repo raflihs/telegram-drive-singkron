@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { stat, unlink } from "node:fs/promises";
+import { readFile, stat, unlink } from "node:fs/promises";
 import { Api, errors, TelegramClient } from "teleproto";
 import { CustomFile } from "teleproto/client/uploads";
 import { StringSession } from "teleproto/sessions";
@@ -32,6 +32,17 @@ function safeFileNameFromMessage(message) {
     .replace(/[\u0000-\u001f]/g, "")
     .trim()
     .slice(0, 255);
+}
+
+function makeTelegramThumbnailFile(file) {
+  return {
+    name: `${path.basename(file.name, path.extname(file.name))}-preview.jpg`,
+    size: file.thumbnailSize,
+    async arrayBuffer() {
+      const data = await readFile(file.thumbnailPath);
+      return Uint8Array.from(data).buffer;
+    },
+  };
 }
 
 function serializeJob(job) {
@@ -250,6 +261,7 @@ export class TelegramService {
     this.state.channelTitle = channel.title;
     this.state.ownerId = String(user.id);
     this.state.session = client.session.save();
+    this.dashboardCache = null;
     await this.store.write(this.state);
   }
 
@@ -409,11 +421,30 @@ export class TelegramService {
     }
     const client = await this.requireAuthorized();
     const channel = this.getChannelPeer();
+    let messageCount = 0;
     let fileCount = 0;
     let totalBytes = 0;
     let photoCount = 0;
     let photoBytes = 0;
+    let otherFileCount = 0;
     for await (const message of client.iterMessages(channel, { limit: undefined })) {
+      messageCount += 1;
+      if (message.photo) {
+        const sizes = message.photo.sizes ?? [];
+        const size = sizes.reduce((largest, current) => {
+          const currentSize = Number(
+            current.size?.toString?.() ??
+            current.size ??
+            current.bytes?.length ??
+            current.sizes?.[current.sizes.length - 1] ??
+            0,
+          );
+          return Math.max(largest, currentSize);
+        }, 0);
+        photoCount += 1;
+        photoBytes += size;
+        totalBytes += size;
+      }
       if (!message.document) continue;
       fileCount += 1;
       const size = Number(message.document.size?.toString?.() ?? message.document.size ?? 0);
@@ -423,13 +454,17 @@ export class TelegramService {
         message.document.mimeType?.startsWith("image/")) {
         photoCount += 1;
         photoBytes += size;
+      } else {
+        otherFileCount += 1;
       }
     }
     const value = {
+      messageCount,
       fileCount,
       totalBytes,
       photoCount,
       photoBytes,
+      otherFileCount,
     };
     this.dashboardCache = { value, expiresAt: Date.now() + 60_000 };
     return value;
@@ -550,6 +585,20 @@ export class TelegramService {
     }
   }
 
+  async scanDuplicateFilenames(names) {
+    if (!Array.isArray(names) || names.length === 0 || names.length > 200 ||
+      names.some((name) => typeof name !== "string" || name.length > 255 || !/\.jpe?g$/i.test(name))) {
+      throw requestError("Pilih antara 1 sampai 200 nama file JPG/JPEG untuk dipindai.");
+    }
+    const client = await this.requireAuthorized();
+    const channel = this.getChannelPeer();
+    const job = { cancelRequested: false, status: "running" };
+    const existing = await this.getExistingFilenames(job, client, channel);
+    return {
+      duplicates: names.filter((name) => existing.has(path.basename(name).toLocaleLowerCase())),
+    };
+  }
+
   async runUploadJob(job) {
     job.status = "running";
     try {
@@ -585,13 +634,7 @@ export class TelegramService {
               attributes: [new Api.DocumentAttributeFilename({ fileName: file.name })],
               forceDocument: true,
               workers: 1,
-              ...(file.thumbnailPath && {
-                thumb: new CustomFile(
-                  `${path.basename(file.name, path.extname(file.name))}-preview.jpg`,
-                  file.thumbnailSize,
-                  file.thumbnailPath,
-                ),
-              }),
+              ...(file.thumbnailPath && { thumb: makeTelegramThumbnailFile(file) }),
               progressCallback,
             });
             file.status = "complete";

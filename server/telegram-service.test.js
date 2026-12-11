@@ -32,6 +32,7 @@ describe("Telegram upload jobs", () => {
     ]);
 
     const uploaded = [];
+    let uploadedThumbData;
     const client = {
       connected: true,
       async checkAuthorization() { return true; },
@@ -44,6 +45,7 @@ describe("Telegram upload jobs", () => {
       },
       async sendFile(channel, options) {
         uploaded.push({ channel, options });
+        uploadedThumbData = await options.thumb.arrayBuffer();
         options.progressCallback(0.5);
         options.progressCallback(1);
       },
@@ -68,7 +70,8 @@ describe("Telegram upload jobs", () => {
     expect(uploaded).toHaveLength(1);
     expect(uploaded[0].options.forceDocument).toBe(true);
     expect(uploaded[0].options.file.name).toBe("new.jpg");
-    expect(uploaded[0].options.thumb.path).toBe(newThumbPath);
+    expect(uploaded[0].options.thumb.name).toBe("new-preview.jpg");
+    expect(Buffer.from(uploadedThumbData).toString()).toBe("new-preview");
     expect(uploaded[0].options.progressCallback.isCanceled).toBe(false);
   });
 
@@ -178,6 +181,21 @@ describe("Telegram Drive library", () => {
           attributes: [{ className: "DocumentAttributeFilename", fileName: "Beach-edit.jpg" }],
         },
       },
+      {
+        id: 9,
+        date: 1_800_000_003,
+        photo: { sizes: [{ size: 20 }, { size: 40 }] },
+      },
+      {
+        id: 8,
+        date: 1_800_000_004,
+        document: {
+          size: 33,
+          mimeType: "application/zip",
+          attributes: [{ className: "DocumentAttributeFilename", fileName: "backup.zip" }],
+        },
+      },
+      { id: 7, date: 1_800_000_005, message: "channel text" },
     ];
     const client = {
       connected: true,
@@ -209,6 +227,7 @@ describe("Telegram Drive library", () => {
       limit: 1,
       offsetId: String(firstPage.nextOffsetId),
     });
+    const scan = await service.scanDuplicateFilenames(["BEACH.JPG", "new.jpg"]);
     const dashboard = await service.getStorageDashboard();
     const downloaded = await service.prepareDriveFileDownload(12, directory);
     const oldPhotoPreview = await service.getDriveFileData(11, true);
@@ -219,7 +238,15 @@ describe("Telegram Drive library", () => {
     expect(firstPage.hasMore).toBe(true);
     expect(secondPage.files.map((file) => file.name)).toEqual(["Beach-edit.jpg"]);
     expect(secondPage.hasMore).toBe(false);
-    expect(dashboard).toEqual({ fileCount: 3, totalBytes: 45, photoCount: 3, photoBytes: 45 });
+    expect(scan.duplicates).toEqual(["BEACH.JPG"]);
+    expect(dashboard).toEqual({
+      messageCount: 6,
+      fileCount: 4,
+      totalBytes: 118,
+      photoCount: 4,
+      photoBytes: 85,
+      otherFileCount: 1,
+    });
     expect(downloaded.name).toBe("Beach.jpg");
     expect(await readFile(downloaded.path, "utf8")).toBe("photo-12");
     expect(oldPhotoPreview.mimeType).toBe("image/jpeg");

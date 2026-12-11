@@ -77,17 +77,17 @@ interface DriveFilesPage {
 }
 
 interface StorageDashboard {
+  messageCount: number;
   fileCount: number;
   totalBytes: number;
   photoCount: number;
   photoBytes: number;
+  otherFileCount: number;
 }
 
 interface TelegramDriveProps {
   initialFiles: File[];
   onInitialFilesQueued: () => void;
-  localPhotoCount: number;
-  localPhotoBytes: number;
 }
 
 async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
@@ -133,8 +133,6 @@ function pairedJpegs(files: File[]): File[] {
 function TelegramDrive({
   initialFiles,
   onInitialFilesQueued,
-  localPhotoCount,
-  localPhotoBytes,
 }: TelegramDriveProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const uploadFolderInput = useRef<HTMLInputElement>(null);
@@ -220,21 +218,46 @@ function TelegramDrive({
     }
     setBusy(true);
     setErrorMessage("");
-    setMessage(`Mengompresi ${chosen.length} foto dengan kualitas JPEG 80%…`);
+    setMessage(`Memindai ${chosen.length} nama file di channel Telegram…`);
     try {
+      const scan = await apiRequest<{ duplicates: string[] }>("/api/telegram/uploads/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ names: chosen.map((file) => file.name) }),
+      });
+      const duplicates = new Set(scan.duplicates.map((name) => name.toLocaleLowerCase()));
+      const newFiles = chosen.filter((file) => !duplicates.has(file.name.toLocaleLowerCase()));
+      const duplicateNames = scan.duplicates.slice(0, 5).join(", ");
+      const moreDuplicates = scan.duplicates.length > 5
+        ? ` dan ${scan.duplicates.length - 5} lainnya`
+        : "";
+      const duplicateSummary = scan.duplicates.length
+        ? `${scan.duplicates.length} file dilewati karena sudah ada di channel: ${duplicateNames}${moreDuplicates}`
+        : "";
+      if (!newFiles.length) {
+        setMessage(duplicateSummary || "Semua file sudah ada di channel Telegram.");
+        setSelectedFiles([]);
+        setBackupFiles([]);
+        return true;
+      }
+
+      setMessage(`Mengompresi ${newFiles.length} foto baru dengan kualitas JPEG 80%…`);
       const formData = new FormData();
-      for (const [index, file] of chosen.entries()) {
+      for (const [index, file] of newFiles.entries()) {
         const asset = await prepareTelegramUpload(file);
         formData.append("files", asset.file, asset.file.name);
         formData.append("thumbnails", asset.thumbnail, `telegram-preview-${index}.jpg`);
       }
-      setMessage(`Mengunggah ${chosen.length} foto ke Telegram Drive…`);
+      setMessage(`Mengunggah ${newFiles.length} foto ke Telegram Drive…`);
       const newJob = await apiRequest<UploadJob>("/api/telegram/uploads", {
         method: "POST",
         body: formData,
       });
       setJob(newJob);
-      setMessage(`${chosen.length} foto masuk antrean upload.`);
+      setMessage([
+        `${newFiles.length} foto baru masuk antrean upload.`,
+        duplicateSummary,
+      ].filter(Boolean).join(" "));
       setSelectedFiles([]);
       setBackupFiles([]);
       return true;
@@ -854,11 +877,11 @@ function TelegramDrive({
                         <div><p className="eyebrow">STORAGE DASHBOARD</p><h3>Ringkasan Telegram Drive</h3></div>
                       </div>
                       <div className="telegram-dashboard-stats">
-                        <div><span>Foto di galeri lokal</span><strong>{localPhotoCount.toLocaleString("id-ID")}</strong></div>
-                        <div><span>Ukuran galeri lokal</span><strong>{formatBytes(localPhotoBytes)}</strong></div>
+                        <div><span>Total pesan channel</span><strong>{storageDashboard.messageCount.toLocaleString("id-ID")}</strong></div>
                         <div><span>Foto di Telegram</span><strong>{storageDashboard.photoCount.toLocaleString("id-ID")}</strong></div>
                         <div><span>Ukuran foto Telegram</span><strong>{formatBytes(storageDashboard.photoBytes)}</strong></div>
-                        <div><span>Semua file channel</span><strong>{storageDashboard.fileCount.toLocaleString("id-ID")}</strong></div>
+                        <div><span>Dokumen channel</span><strong>{storageDashboard.fileCount.toLocaleString("id-ID")}</strong></div>
+                        <div><span>Dokumen non-foto</span><strong>{storageDashboard.otherFileCount.toLocaleString("id-ID")}</strong></div>
                         <div><span>Total ukuran channel</span><strong>{formatBytes(storageDashboard.totalBytes)}</strong></div>
                       </div>
                     </section>

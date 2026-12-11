@@ -14,13 +14,13 @@ Luma adalah aplikasi web untuk mengelola foto dan mengonversi HEIC/HEIF ke JPG. 
 - Hapus foto dari galeri lokal tanpa menghapus file asli di perangkat.
 - UI responsif, pencarian foto, filter favorit/kemiripan/label, drag & drop, dan preview foto.
 - Foto, database SQLite, favorit, dan label disimpan di penyimpanan browser pada perangkat ini. File foto tidak dikirim ke server.
-- Telegram Drive: login nomor telepon, OTP, dan password 2FA; membuat channel privat; unggah JPG/JPEG berurutan dengan progress, cancel, retry file gagal, dan melewati nama file yang sudah ada.
+- Telegram Drive: login nomor telepon, OTP, dan password 2FA; membuat channel privat; memindai nama file di channel sebelum kompresi/unggah; unggah JPG/JPEG berurutan dengan progress, cancel, retry file gagal, dan pemeriksaan ulang duplikat saat upload.
 - Penyimpanan Telegram dapat memakai channel yang sudah ada dengan username, tautan publik, tautan `t.me/c`, ID, atau nama tepat channel yang terlihat di akun; jika dikosongkan, Luma dapat membuat channel privat otomatis.
 - Sebelum diunggah, JPG dikompresi ulang pada kualitas JPEG 80% tanpa mengubah resolusi; thumbnail kecil juga dikirim agar foto punya preview di Telegram.
 - Auto Backup manual dari folder pilihan; pemindaian dan unggah hanya berjalan saat tombol ditekan. Konversi HEIC dapat langsung mengantrekan JPG untuk Telegram jika opsi tersebut dipilih.
-- Telegram Drive Library dan Thumbnails dengan pencarian nama file, pagination, preview thumbnail, unduhan satu file atau ZIP hingga 100 MB, serta dashboard ukuran dan jumlah foto lokal/channel.
+- Telegram Drive Library dan Thumbnails dengan pencarian nama file, pagination, preview thumbnail, unduhan satu file atau ZIP hingga 100 MB, serta dashboard berdasarkan seluruh pesan dan file di channel Telegram.
 - Backup History tersimpan pada browser untuk aktivitas upload, retry, unduhan, konversi, dan kegagalan.
-- Sesi Telegram dienkripsi di server. UI Telegram dilindungi kata sandi aplikasi; kredensial Telegram tetap di konfigurasi server.
+- Sesi Telegram dienkripsi di server. UI Telegram dilindungi kata sandi aplikasi dan sesi login aplikasi bertahan hingga tiga hari; kredensial Telegram tetap di konfigurasi server.
 
 ## Menjalankan lokal
 
@@ -36,7 +36,7 @@ npm install
 npm run dev
 ```
 
-Buka alamat Vite, biasanya `http://localhost:5173`, lalu pilih **Telegram Drive** di menu dan masuk dengan `APP_PASSWORD`. Setelah mengubah `.env`, mulai ulang server. Saat pertama kali mengunggah, masukkan nomor telepon, kode Telegram, dan password 2FA bila diminta. Channel privat bernama **Telegram Drive** dibuat khusus jika belum tersedia.
+Buka alamat Vite, biasanya `http://localhost:5173`, lalu pilih **Telegram Drive** di menu dan masuk dengan `APP_PASSWORD`. Sesi aplikasi berlaku hingga tiga hari, termasuk setelah refresh atau restart server selama `APP_PASSWORD` tidak berubah. Setelah mengubah `.env`, mulai ulang server. Saat pertama kali mengunggah, masukkan nomor telepon, kode Telegram, dan password 2FA bila diminta. Channel privat bernama **Telegram Drive** dibuat khusus jika belum tersedia.
 
 `npm run dev` menjalankan Vite dan API Telegram bersamaan. API hanya mendengarkan `127.0.0.1:8787` secara default; Vite meneruskan permintaan API ke alamat tersebut. File foto tetap berada di browser sampai pengguna memilih upload. Auto Backup meminta akses folder lokal dan memerlukan browser yang mendukung File System Access API; browser tanpa dukungan tersebut hanya menyimpan pilihan folder untuk sesi saat ini.
 

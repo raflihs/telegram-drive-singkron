@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createReadStream } from "node:fs";
 import express from "express";
 import multer from "multer";
@@ -8,12 +8,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSecureStore } from "./secure-store.mjs";
 import { TelegramService } from "./telegram-service.mjs";
+import { APP_SESSION_LIFETIME_MS, createAppSessionToken, getAppSessionExpiry } from "./app-session.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dataDirectory = path.resolve(process.env.DATA_DIR || path.join(root, ".data"));
 const uploadDirectory = path.join(dataDirectory, "uploads");
-const sessionLifetime = 12 * 60 * 60 * 1000;
-const sessions = new Map();
 const loginAttempts = new Map();
 const configuredPassword = process.env.APP_PASSWORD;
 const hasSecureAppPassword = Boolean(
@@ -28,7 +27,7 @@ const store = await createSecureStore(dataDirectory);
 const telegram = new TelegramService(store, await store.read());
 
 app.disable("x-powered-by");
-app.use(express.json({ limit: "32kb" }));
+app.use(express.json({ limit: "256kb" }));
 app.use((request, response, next) => {
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Referrer-Policy", "same-origin");
@@ -64,18 +63,20 @@ function requireSameOrigin(request, response, next) {
 
 function requireAppSession(request, response, next) {
   const token = getSessionToken(request);
-  const expiresAt = token ? sessions.get(token) : undefined;
-  if (!expiresAt || expiresAt <= Date.now()) {
-    if (token) sessions.delete(token);
+  const expiresAt = token && configuredPassword
+    ? getAppSessionExpiry(token, configuredPassword)
+    : undefined;
+  if (!expiresAt) {
     return response.status(401).json({ error: "Sesi aplikasi berakhir. Masuk kembali." });
   }
-  sessions.set(token, Date.now() + sessionLifetime);
   next();
 }
 
 app.get("/api/auth/status", (request, response) => {
   const token = getSessionToken(request);
-  const expiresAt = token ? sessions.get(token) : undefined;
+  const expiresAt = token && configuredPassword
+    ? getAppSessionExpiry(token, configuredPassword)
+    : undefined;
   response.json({
     passwordConfigured: hasSecureAppPassword,
     authenticated: Boolean(expiresAt && expiresAt > Date.now()),
@@ -101,19 +102,16 @@ app.post("/api/auth/login", requireSameOrigin, (request, response) => {
     return response.status(401).json({ error: "Kata sandi aplikasi tidak cocok." });
   }
   loginAttempts.delete(address);
-  const token = randomBytes(32).toString("base64url");
-  sessions.set(token, Date.now() + sessionLifetime);
+  const { token } = createAppSessionToken(configuredPassword);
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
   response.setHeader(
     "Set-Cookie",
-    `luma_session=${token}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=${sessionLifetime / 1000}${secure}`,
+    `luma_session=${token}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=${APP_SESSION_LIFETIME_MS / 1000}${secure}`,
   );
   response.json({ authenticated: true });
 });
 
 app.post("/api/auth/logout", requireSameOrigin, (request, response) => {
-  const token = getSessionToken(request);
-  if (token) sessions.delete(token);
   response.setHeader("Set-Cookie", "luma_session=; HttpOnly; SameSite=Strict; Path=/api; Max-Age=0");
   response.json({ authenticated: false });
 });
@@ -154,6 +152,14 @@ app.post("/api/telegram/verify-password", ...authenticated, async (request, resp
 app.post("/api/telegram/channel", ...authenticated, async (request, response, next) => {
   try {
     response.json(await telegram.setupChannel(request.body?.reference));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/telegram/uploads/scan", ...authenticated, async (request, response, next) => {
+  try {
+    response.json(await telegram.scanDuplicateFilenames(request.body?.names));
   } catch (error) {
     next(error);
   }
