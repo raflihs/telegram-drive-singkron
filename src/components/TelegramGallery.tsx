@@ -56,6 +56,7 @@ function formatSelectedDate(dateKey: string): string {
 export default function TelegramGallery({ onOpenTelegram }: { onOpenTelegram: () => void }) {
   const [connection, setConnection] = useState<"loading" | "locked" | "disconnected" | "connected" | "error">("loading");
   const [connectionError, setConnectionError] = useState("");
+  const [thumbnailCacheKey, setThumbnailCacheKey] = useState("");
   const [archive, setArchive] = useState<TelegramDateArchive>({});
   const [selectedYear, setSelectedYear] = useState("");
   const [selectedMonth, setSelectedMonth] = useState("");
@@ -88,12 +89,17 @@ export default function TelegramGallery({ onOpenTelegram }: { onOpenTelegram: ()
           setConnection("locked");
           return;
         }
-        const status = await apiRequest<{ connected: boolean; channel: string }>("/api/telegram/status");
+        const status = await apiRequest<{
+          connected: boolean;
+          channel: string;
+          thumbnailCacheKey: string;
+        }>("/api/telegram/status");
         if (!active) return;
         if (!status.connected || !status.channel) {
           setConnection("disconnected");
           return;
         }
+        setThumbnailCacheKey(status.thumbnailCacheKey);
         const dates = await apiRequest<{ archive: TelegramDateArchive }>("/api/telegram/gallery/dates");
         if (active) {
           setArchive(dates.archive);
@@ -235,7 +241,15 @@ export default function TelegramGallery({ onOpenTelegram }: { onOpenTelegram: ()
                   <article className="telegram-gallery-tile" key={file.id}>
                     <div className="telegram-gallery-image">
                       {file.hasThumbnail
-                        ? <img src={`/api/telegram/gallery/${file.id}/thumbnail`} alt={file.name} loading="lazy" />
+                        ? <img
+                          src={`/api/telegram/gallery/${file.id}/thumbnail?v=${encodeURIComponent(thumbnailCacheKey)}`}
+                          alt={file.name}
+                          loading="lazy"
+                          onError={(event) => {
+                            event.currentTarget.hidden = true;
+                            event.currentTarget.parentElement?.classList.add("thumbnail-unavailable");
+                          }}
+                        />
                         : <Images size={22} />}
                     </div>
                     <span className="telegram-gallery-name">{file.name}</span>

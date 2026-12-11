@@ -43,6 +43,7 @@ interface TelegramStatus {
   connected: boolean;
   account: string;
   channel: string;
+  thumbnailCacheKey: string;
 }
 
 interface UploadFileStatus {
@@ -442,12 +443,16 @@ function TelegramDrive({
     setBusy(true);
     setErrorMessage("");
     try {
-      const result = await apiRequest<{ title: string }>("/api/telegram/channel", {
+      const result = await apiRequest<{ title: string; thumbnailCacheKey: string }>("/api/telegram/channel", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ reference }),
       });
-      setTelegram((current) => current ? { ...current, channel: result.title } : current);
+      setTelegram((current) => current ? {
+        ...current,
+        channel: result.title,
+        thumbnailCacheKey: result.thumbnailCacheKey,
+      } : current);
       setMessage(`Channel “${result.title}” siap digunakan.`);
       setChannelReference("");
       setEditingChannel(false);
@@ -943,7 +948,7 @@ function TelegramDrive({
                             if (event.key === "Enter") setPreviewFile(file);
                           }}>
                             <div className="telegram-thumbnail-image" onClick={() => setPreviewFile(file)}>
-                              {file.hasThumbnail ? <img src={`/api/telegram/files/${file.id}/thumbnail`} alt={file.name} loading="lazy" onError={(event) => {
+                              {file.hasThumbnail ? <img src={`/api/telegram/files/${file.id}/thumbnail?v=${encodeURIComponent(telegram?.thumbnailCacheKey ?? "")}`} alt={file.name} loading="lazy" onError={(event) => {
                                 event.currentTarget.style.display = "none";
                               }} /> : <Cloud size={24} />}
                               <label className="telegram-thumbnail-select" aria-label={`Pilih ${file.name}`} onClick={(event) => event.stopPropagation()}>
@@ -990,7 +995,7 @@ function TelegramDrive({
                     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setPreviewFile(null)}>
                       <section className="telegram-preview-dialog" role="dialog" aria-modal="true" aria-label="Preview foto Telegram">
                         <button className="modal-close" onClick={() => setPreviewFile(null)} aria-label="Tutup preview"><X size={18} /></button>
-                        {previewFile.hasThumbnail ? <img src={`/api/telegram/files/${previewFile.id}/thumbnail`} alt={previewFile.name} /> : <div className="telegram-preview-placeholder"><Cloud size={34} /><span>Thumbnail tidak tersedia</span></div>}
+                        {previewFile.hasThumbnail ? <img src={`/api/telegram/files/${previewFile.id}/thumbnail?v=${encodeURIComponent(telegram?.thumbnailCacheKey ?? "")}`} alt={previewFile.name} /> : <div className="telegram-preview-placeholder"><Cloud size={34} /><span>Thumbnail tidak tersedia</span></div>}
                         <div className="telegram-preview-copy"><strong>{previewFile.name}</strong><span>{formatBytes(previewFile.size)} · {formatUploadDate(previewFile.date)}</span></div>
                         <button className="button button-dark" disabled={busy} onClick={() => void downloadDriveFile(previewFile)}><Download size={15} />Unduh file</button>
                       </section>

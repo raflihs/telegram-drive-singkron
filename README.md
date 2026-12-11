@@ -6,8 +6,8 @@ Luma adalah aplikasi web untuk mengelola foto dan mengonversi HEIC/HEIF ke JPG. 
 
 - Impor beberapa foto atau seluruh folder, termasuk HEIC/HEIF, JPG/JPEG, PNG, WebP, dan AVIF.
 - Jika satu pilihan impor berisi foto dengan nama dasar yang sama dan akhiran `_EDIT` serta `_ORIG`, file `_ORIG` dilewati. Jika tidak ada pasangan `_EDIT`, file `_ORIG` tetap diimpor.
-- Konversi foto HEIC/HEIF yang dipilih menjadi JPG; unduhan dikemas dalam satu file ZIP.
-- Pilih beberapa file HEIC/HEIF atau folder sumber untuk konversi; simpan JPG langsung ke folder tujuan atau gunakan ZIP, dengan rincian ukuran/resolusi dan log progres di terminal server.
+- Konversi foto HEIC/HEIF yang dipilih menjadi JPG dan simpan langsung ke folder tujuan; tidak membuat ZIP.
+- Pilih beberapa file HEIC/HEIF atau folder sumber untuk konversi, dengan rincian ukuran/resolusi dan log progres di terminal server.
 - Galeri berdasarkan tahun, bulan, dan tanggal pengambilan.
 - Galeri menampilkan thumbnail foto dari channel Telegram; jelajah tanggal memakai pola nama kamera seperti `2026_06_14_07_46_53_IMG_0429`.
 - Deteksi salinan identik menggunakan SHA-256 dan foto yang tampak mirip menggunakan perceptual hash (jarak Hamming maksimal 8).
@@ -20,7 +20,7 @@ Luma adalah aplikasi web untuk mengelola foto dan mengonversi HEIC/HEIF ke JPG. 
 - Penyimpanan Telegram dapat memakai channel yang sudah ada dengan username, tautan publik, tautan `t.me/c`, ID, atau nama tepat channel yang terlihat di akun; jika dikosongkan, Luma dapat membuat channel privat otomatis.
 - Sebelum diunggah, JPG dikompresi ulang pada kualitas JPEG 80% tanpa mengubah resolusi; thumbnail kecil juga dikirim agar foto punya preview di Telegram.
 - Auto Backup manual dari folder pilihan; pemindaian dan unggah hanya berjalan saat tombol ditekan. Konversi HEIC dapat langsung mengantrekan JPG untuk Telegram jika opsi tersebut dipilih.
-- Telegram Drive Library dan Thumbnails dengan pencarian nama file, pagination, preview thumbnail, unduhan satu file atau ZIP hingga 100 MB, serta dashboard berdasarkan seluruh pesan dan file di channel Telegram.
+- Telegram Drive Library dan Thumbnails dengan pencarian nama file, pagination, preview thumbnail yang di-cache sementara hingga satu jam, unduhan satu file atau ZIP hingga 100 MB, serta dashboard berdasarkan seluruh pesan dan file di channel Telegram.
 - Backup History tersimpan pada browser untuk aktivitas upload, retry, unduhan, konversi, dan kegagalan.
 - Sesi Telegram dienkripsi di server. UI Telegram dilindungi kata sandi aplikasi dan sesi login aplikasi bertahan hingga tiga hari; kredensial Telegram tetap di konfigurasi server.
 

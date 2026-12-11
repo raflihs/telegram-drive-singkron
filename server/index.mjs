@@ -228,7 +228,8 @@ app.get("/api/telegram/gallery", ...authenticated, async (request, response, nex
 app.get("/api/telegram/gallery/:id/thumbnail", ...authenticated, async (request, response, next) => {
   try {
     const file = await telegram.getTelegramGalleryThumbnailData(request.params.id);
-    response.setHeader("Cache-Control", "private, no-store");
+    response.setHeader("Cache-Control", "private, max-age=3600");
+    response.setHeader("Vary", "Cookie");
     response.type(file.mimeType).send(file.data);
   } catch (error) {
     next(error);
@@ -258,7 +259,8 @@ app.get("/api/telegram/files/dashboard", ...authenticated, async (request, respo
 app.get("/api/telegram/files/:id/thumbnail", ...authenticated, async (request, response, next) => {
   try {
     const file = await telegram.getDriveFileData(request.params.id, true);
-    response.setHeader("Cache-Control", "private, no-store");
+    response.setHeader("Cache-Control", "private, max-age=3600");
+    response.setHeader("Vary", "Cookie");
     response.type(file.mimeType).send(file.data);
   } catch (error) {
     next(error);
@@ -383,6 +385,11 @@ app.post("/api/telegram/disconnect", ...authenticated, async (request, response,
 });
 
 const staticDirectory = path.join(root, "site");
+app.use("/api", (request, response) => {
+  response.status(404).json({
+    error: "Endpoint API tidak ditemukan. Restart server Luma agar versi terbaru aktif.",
+  });
+});
 app.use(express.static(staticDirectory));
 app.get(/.*/, (request, response, next) => {
   if (request.path.startsWith("/api/")) return next();

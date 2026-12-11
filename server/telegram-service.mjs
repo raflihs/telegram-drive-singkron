@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { readFile, stat, unlink } from "node:fs/promises";
 import { Api, errors, TelegramClient } from "teleproto";
@@ -7,6 +7,9 @@ import { StringSession } from "teleproto/sessions";
 import JSZip from "jszip";
 
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+const THUMBNAIL_CACHE_TTL_MS = 60 * 60 * 1000;
+const THUMBNAIL_CACHE_MAX_ITEMS = 200;
+const THUMBNAIL_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 
 function requestError(message, statusCode = 400) {
   const error = new Error(message);
@@ -128,6 +131,9 @@ export class TelegramService {
     this.uploadRunner = Promise.resolve();
     this.dashboardCache = null;
     this.telegramGalleryArchiveCache = null;
+    this.thumbnailCache = new Map();
+    this.thumbnailCacheBytes = 0;
+    this.thumbnailRequests = new Map();
   }
 
   get credentialsConfigured() {
@@ -145,6 +151,7 @@ export class TelegramService {
           connected: true,
           account: [user.firstName, user.lastName].filter(Boolean).join(" ") || user.username || String(user.id),
           channel: this.state.channelTitle ?? "",
+          thumbnailCacheKey: this.getThumbnailCacheKey(),
         };
       }
     }
@@ -153,7 +160,74 @@ export class TelegramService {
       connected: false,
       account: "",
       channel: "",
+      thumbnailCacheKey: "",
     };
+  }
+
+  getThumbnailCacheKey() {
+    if (!this.state.channelId) return "";
+    return createHash("sha256")
+      .update(`${this.state.ownerId ?? ""}:${this.state.channelId}`)
+      .digest("hex")
+      .slice(0, 16);
+  }
+
+  getCachedThumbnail(key) {
+    const cached = this.thumbnailCache.get(key);
+    if (!cached) return null;
+    if (cached.expiresAt <= Date.now()) {
+      this.thumbnailCache.delete(key);
+      this.thumbnailCacheBytes -= cached.value.data.length;
+      return null;
+    }
+    this.thumbnailCache.delete(key);
+    this.thumbnailCache.set(key, cached);
+    return cached.value;
+  }
+
+  async getOrLoadThumbnail(key, load) {
+    const cached = this.getCachedThumbnail(key);
+    if (cached) return cached;
+    const pending = this.thumbnailRequests.get(key);
+    if (pending) return pending;
+
+    const request = Promise.resolve()
+      .then(load)
+      .then((result) => {
+        const { data, mimeType } = result;
+        if (Buffer.isBuffer(data) && data.length <= THUMBNAIL_CACHE_MAX_BYTES) {
+          const previous = this.thumbnailCache.get(key);
+          if (previous) this.thumbnailCacheBytes -= previous.value.data.length;
+          this.thumbnailCache.delete(key);
+          while (
+            this.thumbnailCache.size >= THUMBNAIL_CACHE_MAX_ITEMS ||
+            this.thumbnailCacheBytes + data.length > THUMBNAIL_CACHE_MAX_BYTES
+          ) {
+            const oldestKey = this.thumbnailCache.keys().next().value;
+            if (oldestKey === undefined) break;
+            const oldest = this.thumbnailCache.get(oldestKey);
+            this.thumbnailCache.delete(oldestKey);
+            this.thumbnailCacheBytes -= oldest.value.data.length;
+          }
+          this.thumbnailCache.set(key, {
+            value: result,
+            expiresAt: Date.now() + THUMBNAIL_CACHE_TTL_MS,
+          });
+          this.thumbnailCacheBytes += data.length;
+        }
+        return result;
+      })
+      .finally(() => {
+        if (this.thumbnailRequests.get(key) === request) this.thumbnailRequests.delete(key);
+      });
+    this.thumbnailRequests.set(key, request);
+    return request;
+  }
+
+  clearThumbnailCache() {
+    this.thumbnailCache.clear();
+    this.thumbnailCacheBytes = 0;
+    this.thumbnailRequests.clear();
   }
 
   async ensureClient() {
@@ -252,14 +326,14 @@ export class TelegramService {
       }
       const peer = this.getChannelPeer();
       await client.getEntity(peer);
-      return { title: this.state.channelTitle };
+      return { title: this.state.channelTitle, thumbnailCacheKey: this.getThumbnailCacheKey() };
     }
 
     for await (const dialog of client.iterDialogs({ limit: undefined })) {
       const entity = dialog.entity;
       if (entity?.className === "Channel" && entity.title === "Telegram Drive" && !entity.megagroup) {
         await this.saveChannel(entity, client);
-        return { title: entity.title };
+        return { title: entity.title, thumbnailCacheKey: this.getThumbnailCacheKey() };
       }
     }
 
@@ -272,7 +346,7 @@ export class TelegramService {
     const channel = created.chats.find((chat) => chat.className === "Channel");
     if (!channel?.accessHash) throw new Error("Telegram tidak mengembalikan channel yang dapat diakses.");
     await this.saveChannel(channel, client);
-    return { title: channel.title };
+    return { title: channel.title, thumbnailCacheKey: this.getThumbnailCacheKey() };
   }
 
   async resolveChannelReference(reference, client) {
@@ -324,6 +398,7 @@ export class TelegramService {
     this.state.session = client.session.save();
     this.dashboardCache = null;
     this.telegramGalleryArchiveCache = null;
+    this.clearThumbnailCache();
     await this.store.write(this.state);
   }
 
@@ -450,32 +525,35 @@ export class TelegramService {
     if (!Number.isSafeInteger(numericId) || numericId <= 0) {
       throw requestError("ID foto Telegram tidak valid.");
     }
-    const client = await this.requireAuthorized();
-    const messages = await client.getMessages(this.getChannelPeer(), { ids: numericId });
-    const message = messages[0];
-    const image = message && telegramImageInfo(message);
-    if (!message || !image) {
-      const error = new Error("Foto tidak ditemukan di Telegram Drive.");
-      error.statusCode = 404;
-      throw error;
-    }
-    const thumbnail = image.sizes
-      .filter((size) => size.className !== "PhotoPathSize" && size.className !== "PhotoSizeEmpty")
-      .reduce((smallest, current) => {
-        const currentSize = telegramSizeBytes(current);
-        const smallestSize = smallest ? telegramSizeBytes(smallest) : Number.POSITIVE_INFINITY;
-        return currentSize < smallestSize ? current : smallest;
-      }, undefined);
-    if (!thumbnail && image.size > 2 * 1024 * 1024) {
-      const error = new Error("Thumbnail foto ini tidak tersedia.");
-      error.statusCode = 404;
-      throw error;
-    }
-    const data = await client.downloadMedia(message, thumbnail ? { thumb: thumbnail } : {});
-    if (!Buffer.isBuffer(data) || !data.length) {
-      throw requestError("Telegram tidak mengembalikan thumbnail foto.", 502);
-    }
-    return { data, mimeType: "image/jpeg" };
+    const cacheKey = `gallery:${this.state.channelId}:${numericId}`;
+    return this.getOrLoadThumbnail(cacheKey, async () => {
+      const client = await this.requireAuthorized();
+      const messages = await client.getMessages(this.getChannelPeer(), { ids: numericId });
+      const message = messages[0];
+      const image = message && telegramImageInfo(message);
+      if (!message || !image) {
+        const error = new Error("Foto tidak ditemukan di Telegram Drive.");
+        error.statusCode = 404;
+        throw error;
+      }
+      const thumbnail = image.sizes
+        .filter((size) => size.className !== "PhotoPathSize" && size.className !== "PhotoSizeEmpty")
+        .reduce((smallest, current) => {
+          const currentSize = telegramSizeBytes(current);
+          const smallestSize = smallest ? telegramSizeBytes(smallest) : Number.POSITIVE_INFINITY;
+          return currentSize < smallestSize ? current : smallest;
+        }, undefined);
+      if (!thumbnail && image.size > 2 * 1024 * 1024) {
+        const error = new Error("Thumbnail foto ini tidak tersedia.");
+        error.statusCode = 404;
+        throw error;
+      }
+      const data = await client.downloadMedia(message, thumbnail ? { thumb: thumbnail } : {});
+      if (!Buffer.isBuffer(data) || !data.length) {
+        throw requestError("Telegram tidak mengembalikan thumbnail foto.", 502);
+      }
+      return { data, mimeType: thumbnail ? "image/jpeg" : image.mimeType };
+    });
   }
 
   async getDriveDocument(messageId) {
@@ -495,6 +573,18 @@ export class TelegramService {
   }
 
   async getDriveFileData(messageId, thumbnail = false) {
+    if (thumbnail) {
+      const numericId = Number(messageId);
+      if (!Number.isSafeInteger(numericId) || numericId <= 0) {
+        throw requestError("ID file Telegram tidak valid.");
+      }
+      const cacheKey = `drive:${this.state.channelId}:${numericId}`;
+      return this.getOrLoadThumbnail(cacheKey, () => this.loadDriveFileData(numericId, true));
+    }
+    return this.loadDriveFileData(messageId, false);
+  }
+
+  async loadDriveFileData(messageId, thumbnail = false) {
     const { client, message, document } = await this.getDriveDocument(messageId);
     const sizes = document.thumbs ?? [];
     let thumb;
@@ -859,6 +949,7 @@ export class TelegramService {
     this.client = null;
     this.pendingAuth = null;
     this.state = {};
+    this.clearThumbnailCache();
     await this.store.clear();
     return { disconnected: true };
   }

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import {
   Aperture,
-  Archive,
   ArrowDownToLine,
   ArrowRight,
   CalendarDays,
@@ -25,7 +24,6 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import JSZip from "jszip";
 import {
   getPhotoMedia,
   getPhotos,
@@ -102,7 +100,7 @@ function photoNavigationDate(photo: PhotoRecord): string {
 }
 
 async function uniqueJpegName(
-  directory: FileSystemDirectoryHandle | null,
+  directory: FileSystemDirectoryHandle,
   desiredName: string,
   reservedNames: Set<string>,
 ): Promise<string> {
@@ -116,7 +114,6 @@ async function uniqueJpegName(
       suffix += 1;
       continue;
     }
-    if (!directory) return candidate;
     try {
       await directory.getFileHandle(candidate);
       candidate = `${baseName} (${suffix})${extension}`;
@@ -592,7 +589,7 @@ function App() {
       showDirectoryPicker?: (options?: { mode: "readwrite" }) => Promise<FileSystemDirectoryHandle>;
     }).showDirectoryPicker;
     if (!picker) {
-      setErrorMessage("Browser ini belum mendukung pemilihan folder tujuan. Hasil tetap dapat diunduh sebagai ZIP.");
+      setErrorMessage("Browser ini belum mendukung pemilihan folder tujuan. Gunakan browser berbasis Chromium seperti Chrome atau Edge.");
       return;
     }
     try {
@@ -610,6 +607,11 @@ function App() {
   const convertSelected = async () => {
     const selected = heicPhotos.filter((photo) => selectedForConversion.has(photo.id));
     if (!selected.length) return;
+    const outputDirectory = conversionOutputDirectory;
+    if (!outputDirectory) {
+      setErrorMessage("Pilih folder tujuan JPG sebelum memulai konversi.");
+      return;
+    }
     setErrorMessage("");
     setConversionDetails([]);
     setTerminalLogWarning(false);
@@ -621,7 +623,6 @@ function App() {
       setErrorMessage("Modul konversi tidak dapat dimuat. Periksa koneksi lalu coba lagi.");
       return;
     }
-    const zip = new JSZip();
     const names = new Set<string>();
     let converted = 0;
     let failed = 0;
@@ -644,7 +645,7 @@ function App() {
     logBuffer.push({
       event: "started",
       total: selected.length,
-      outputFolder: conversionOutputDirectory?.name ?? "unduhan ZIP",
+      outputFolder: outputDirectory.name,
     });
     await flushTerminalLogs();
 
@@ -656,9 +657,8 @@ function App() {
         if (!media) throw new Error("File asli foto tidak ditemukan di penyimpanan lokal.");
         const jpg = await heicTo({ blob: media.source, type: "image/jpeg", quality: 0.98 });
         const baseName = photo.fileName.replace(/\.(heic|heif)$/i, "");
-        const outputName = await uniqueJpegName(conversionOutputDirectory, `${baseName}.jpg`, names);
-        if (conversionOutputDirectory) await saveJpegToDirectory(conversionOutputDirectory, outputName, jpg);
-        else zip.file(outputName, jpg);
+        const outputName = await uniqueJpegName(outputDirectory, `${baseName}.jpg`, names);
+        await saveJpegToDirectory(outputDirectory, outputName, jpg);
         names.add(outputName.toLocaleLowerCase());
         convertedFiles.push(new File([jpg], outputName, { type: "image/jpeg" }));
         converted += 1;
@@ -711,27 +711,17 @@ function App() {
     }
 
     try {
-      if (converted && !conversionOutputDirectory) {
-        setConversionProgress("Membuat arsip JPG…");
-        const archive = await zip.generateAsync({ type: "blob", compression: "DEFLATE" });
-        const url = URL.createObjectURL(archive);
-        const anchor = document.createElement("a");
-        anchor.href = url;
-        anchor.download = `luma-jpg-${new Date().toISOString().slice(0, 10)}.zip`;
-        anchor.click();
-        URL.revokeObjectURL(url);
-      }
       logBuffer.push({
         event: "completed",
         converted,
         failed,
         total: selected.length,
-        outputFolder: conversionOutputDirectory?.name ?? "unduhan ZIP",
+        outputFolder: outputDirectory.name,
       });
       await flushTerminalLogs();
       setConversionProgress("");
       setSelectedForConversion(new Set());
-      showNotice(`${converted} JPG berhasil dibuat${conversionOutputDirectory ? ` di ${conversionOutputDirectory.name}` : " dan dikemas dalam ZIP"}${failed ? ` · ${failed} foto gagal` : ""}.`);
+      showNotice(`${converted} JPG berhasil disimpan di ${outputDirectory.name}${failed ? ` · ${failed} foto gagal` : ""}.`);
       if (uploadConverted && convertedFiles.length) {
         setPendingTelegramFiles(convertedFiles);
         changeView("telegram");
@@ -741,7 +731,7 @@ function App() {
         recordBackupHistory({
           id: `convert:${historyTime}`,
           action: "convert",
-          name: `${converted} foto HEIC dikonversi${conversionOutputDirectory ? ` ke ${conversionOutputDirectory.name}` : ""}`,
+          name: `${converted} foto HEIC dikonversi ke ${outputDirectory.name}`,
           status: "complete",
           createdAt: historyTime,
         });
@@ -761,13 +751,13 @@ function App() {
       setConversionProgress("");
       const historyTime = new Date().toISOString();
       recordBackupHistory({
-        id: `convert-archive-failed:${historyTime}`,
+        id: `convert-save-failed:${historyTime}`,
         action: "convert",
-        name: conversionOutputDirectory ? "Penyimpanan folder hasil konversi" : "Arsip hasil konversi",
+        name: `Penyimpanan JPG ke ${outputDirectory.name}`,
         status: "failed",
         createdAt: historyTime,
       });
-      setErrorMessage("Hasil JPG tidak dapat disimpan atau diunduh. Periksa detail dan coba lagi.");
+      setErrorMessage("Hasil JPG tidak dapat disimpan ke folder tujuan. Periksa detail dan coba lagi.");
     }
   };
 
@@ -818,7 +808,7 @@ function App() {
     view === "overview"
       ? "Satu rumah untuk semua foto, detail, dan kenangan yang ingin kamu simpan."
       : view === "converter"
-        ? "Pilih foto HEIC, tentukan folder tujuan JPG, atau unduh hasilnya sebagai ZIP."
+        ? "Pilih foto HEIC dan simpan hasil JPG langsung ke folder tujuan."
         : view === "telegram"
           ? "Unggah foto JPG/JPEG ke channel privat Telegram Drive."
         : "Jelajahi momen berdasarkan waktu, kamera, atau label favoritmu.";
@@ -1135,24 +1125,18 @@ function App() {
             <>
               <section className="converter-info">
                 <div className="converter-icon"><Aperture size={21} /></div>
-                <div><strong>Konversi tetap di perangkatmu</strong><p>Foto diproses di browser; terminal API mencatat nama, ukuran, dan progres. Pilih file/folder HEIC/HEIF; pasangan _ORIG dilewati.</p></div>
+                <div><strong>Konversi tetap di perangkatmu</strong><p>Foto diproses di browser dan hasil JPG hanya disimpan ke folder tujuan; tidak dibuat ZIP. Terminal API mencatat nama, ukuran, dan progres.</p></div>
                 <span className="converter-format">HEIC <ArrowRight size={13} /> JPG</span>
               </section>
               <section className="converter-destination">
                 <div className="converter-destination-copy">
                   <FolderOpen size={17} />
-                  <div><strong>Folder hasil</strong><span>{conversionOutputDirectory ? conversionOutputDirectory.name : "Belum dipilih · hasil akan diunduh sebagai ZIP"}</span></div>
+                  <div><strong>Folder hasil</strong><span>{conversionOutputDirectory ? conversionOutputDirectory.name : "Pilih folder tujuan untuk menyimpan JPG"}</span></div>
                 </div>
                 <div className="converter-destination-actions">
                   <button className="button button-outline button-small" disabled={Boolean(conversionProgress)} onClick={() => void chooseConversionOutputFolder()}>
                     <FolderOpen size={14} />Pilih folder tujuan
                   </button>
-                  {conversionOutputDirectory && (
-                    <button className="text-button" disabled={Boolean(conversionProgress)} onClick={() => {
-                      setConversionOutputDirectory(null);
-                      setConversionDetails([]);
-                    }}>Gunakan ZIP</button>
-                  )}
                   <button className="button button-dark button-small" disabled={Boolean(importProgress || conversionProgress)} onClick={() => converterFileInput.current?.click()}>
                     <Images size={14} />Pilih foto HEIC
                   </button>
@@ -1183,17 +1167,17 @@ function App() {
                     ))}
                   </div>
                   <div className="conversion-footer">
-                    <div><strong>{selectedForConversion.size ? `${selectedForConversion.size} foto siap dikonversi` : "Pilih foto HEIC untuk mulai"}</strong><span>{conversionOutputDirectory ? `JPG disimpan satu per satu ke folder ${conversionOutputDirectory.name}.` : "Hasil akan diunduh sebagai satu file ZIP berisi JPG."}</span><span>Resolusi asli dipertahankan; kualitas JPEG 98%.</span>
+                    <div><strong>{selectedForConversion.size ? `${selectedForConversion.size} foto siap dikonversi` : "Pilih foto HEIC untuk mulai"}</strong><span>{conversionOutputDirectory ? `JPG disimpan satu per satu ke folder ${conversionOutputDirectory.name}.` : "Pilih folder tujuan sebelum menjalankan konversi."}</span><span>Resolusi asli dipertahankan; kualitas JPEG 98%.</span>
                       <label className="convert-upload-option"><input type="checkbox" checked={uploadConverted} onChange={(event) => setUploadConverted(event.target.checked)} /><CloudUpload size={14} />Unggah hasil konversi ke Telegram</label>
                     </div>
-                    <button className="button button-coral" disabled={!selectedForConversion.size || Boolean(conversionProgress)} onClick={() => void convertSelected()}>
-                      <ArrowDownToLine size={17} />{conversionProgress ? "Sedang mengonversi…" : "Konversi & unduh"}
+                    <button className="button button-coral" disabled={!selectedForConversion.size || !conversionOutputDirectory || Boolean(conversionProgress)} onClick={() => void convertSelected()}>
+                      <ArrowDownToLine size={17} />{conversionProgress ? "Sedang mengonversi…" : "Konversi ke JPG"}
                     </button>
                   </div>
                 </>
               ) : (
                 <div className="empty-panel empty-panel-converter">
-                  <div className="empty-icon"><Archive size={24} /></div>
+                  <div className="empty-icon"><Aperture size={24} /></div>
                   <h3>Belum ada file HEIC</h3>
                   <p>Pilih beberapa file foto HEIC/HEIF langsung atau impor folder sumber untuk memulai.</p>
                   <div className="converter-empty-actions">
