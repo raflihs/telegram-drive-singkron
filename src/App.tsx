@@ -46,6 +46,7 @@ import { recordBackupHistory } from "./lib/backup-history";
 
 type View = "overview" | "gallery" | "converter" | "telegram";
 type GalleryScope = "all" | "favorites" | "similar";
+type TelegramDateArchive = Record<string, Record<string, Record<string, number>>>;
 type ConversionDetail = {
   fileName: string;
   status: "complete" | "failed";
@@ -374,6 +375,7 @@ function App() {
   const searchInput = useRef<HTMLInputElement>(null);
   const [view, setView] = useState<View>("overview");
   const [scope, setScope] = useState<GalleryScope>("all");
+  const [telegramDateArchive, setTelegramDateArchive] = useState<TelegramDateArchive>({});
   const [photos, setPhotos] = useState<PhotoRecord[]>([]);
   const [tags, setTags] = useState<PhotoTag[]>([]);
   const [activeTag, setActiveTag] = useState("");
@@ -430,6 +432,41 @@ function App() {
     window.addEventListener("keydown", handleSearchShortcut);
     return () => window.removeEventListener("keydown", handleSearchShortcut);
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const loadTelegramArchive = async () => {
+      try {
+        const authResponse = await fetch("/api/auth/status", { credentials: "same-origin" });
+        if (!authResponse.ok) throw new Error(`Status aplikasi gagal (${authResponse.status}).`);
+        const auth = await authResponse.json() as { authenticated: boolean };
+        if (!auth.authenticated) {
+          if (active) setTelegramDateArchive({});
+          return;
+        }
+
+        const statusResponse = await fetch("/api/telegram/status", { credentials: "same-origin" });
+        if (!statusResponse.ok) throw new Error(`Status Telegram gagal (${statusResponse.status}).`);
+        const status = await statusResponse.json() as { connected: boolean; channel: string };
+        if (!status.connected || !status.channel) {
+          if (active) setTelegramDateArchive({});
+          return;
+        }
+
+        const archiveResponse = await fetch("/api/telegram/gallery/dates", { credentials: "same-origin" });
+        if (!archiveResponse.ok) throw new Error(`Arsip tanggal Telegram gagal (${archiveResponse.status}).`);
+        const result = await archiveResponse.json() as { archive: TelegramDateArchive };
+        if (active) setTelegramDateArchive(result.archive);
+      } catch (error) {
+        if (active) {
+          console.error("Jelajah waktu Telegram tidak dapat dimuat.", error);
+          setTelegramDateArchive({});
+        }
+      }
+    };
+    void loadTelegramArchive();
+    return () => { active = false; };
+  }, [view]);
 
   const similarGroups = useMemo(
     () => findSimilarGroups(photos.map((photo) => ({
@@ -510,26 +547,38 @@ function App() {
     setActiveTag("");
     let imported = 0;
     let failed = 0;
-    const records: PhotoRecord[] = [];
+    const records: (PhotoRecord | undefined)[] = new Array(filtered.files.length);
     const failureDetails: string[] = [];
-
-    for (const [index, file] of filtered.files.entries()) {
-      setImportProgress(`Memproses ${index + 1} dari ${filtered.files.length}: ${file.name}`);
-      try {
-        const result = await importPhoto(file);
-        await savePhotoMedia(result.media);
-        records.push(result.record);
-        imported += 1;
-      } catch (error) {
-        failed += 1;
-        const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-        failureDetails.push(`${file.name} — ${detail}`);
-        console.error(`Foto ${file.name} gagal diimpor.`, error);
+    let nextIndex = 0;
+    let completed = 0;
+    const importWorker = async () => {
+      while (nextIndex < filtered.files.length) {
+        const index = nextIndex++;
+        const file = filtered.files[index];
+        try {
+          const result = await importPhoto(file);
+          await savePhotoMedia(result.media);
+          records[index] = result.record;
+          imported += 1;
+        } catch (error) {
+          failed += 1;
+          const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+          failureDetails.push(`${file.name} — ${detail}`);
+          console.error(`Foto ${file.name} gagal diimpor.`, error);
+        } finally {
+          completed += 1;
+          setImportProgress(`Membaca ${completed} dari ${filtered.files.length} foto…`);
+        }
       }
-    }
+    };
+    setImportProgress(`Membaca isi ${formatNumber(filtered.files.length)} foto…`);
+    await Promise.all(
+      Array.from({ length: Math.min(3, filtered.files.length) }, () => importWorker()),
+    );
+    const savedRecords = records.filter((record): record is PhotoRecord => Boolean(record));
 
     try {
-      if (records.length) await insertPhotos(records);
+      if (savedRecords.length) await insertPhotos(savedRecords);
       await reloadLibrary();
       setImportProgress("");
       setView(returnView);
@@ -964,7 +1013,11 @@ function App() {
                             <button
                               className={selectedDate === dateKey ? "archive-day archive-day-active" : "archive-day"}
                               key={dateKey}
-                              onClick={() => { setSelectedDate(dateKey); setView("gallery"); setScope("all"); }}
+                              onClick={() => {
+                                setSelectedDate(dateKey);
+                                setView("gallery");
+                                setScope("all");
+                              }}
                             >
                               <span>{Number(day)} {MONTH_NAMES[Number(month) - 1]}</span><small>{dayCount}</small>
                             </button>
@@ -977,7 +1030,63 @@ function App() {
               </div>
             </details>
           ))}
-          {!photos.length && !loading && <p className="archive-empty">Impor foto untuk mulai menjelajah.</p>}
+          {Object.keys(telegramDateArchive).length > 0 && (
+            <div className="telegram-archive-source">
+              <div className="archive-source-label"><CloudUpload size={13} /><span>Telegram Drive</span></div>
+              {Object.entries(telegramDateArchive).sort(([left], [right]) => right.localeCompare(left)).map(([year, months]) => {
+                const yearCount = Object.values(months).reduce(
+                  (total, days) => total + Object.values(days).reduce((sum, count) => sum + count, 0),
+                  0,
+                );
+                return (
+                  <details className="archive-year" key={`telegram-${year}`} open={selectedDate.startsWith(year)}>
+                    <summary><ChevronDown size={14} /><span>{year}</span><small>{formatNumber(yearCount)}</small></summary>
+                    <div className="archive-months">
+                      {Object.entries(months).sort(([left], [right]) => right.localeCompare(left)).map(([month, days]) => {
+                        const monthKey = `${year}-${month}`;
+                        const monthCount = Object.values(days).reduce((sum, count) => sum + count, 0);
+                        return (
+                          <details className="archive-month" key={monthKey} open={selectedDate.startsWith(monthKey)}>
+                            <summary onClick={(event) => {
+                              const details = event.currentTarget.parentElement;
+                              const wasOpen = details instanceof HTMLDetailsElement && details.open;
+                              setSelectedDate(monthKey);
+                              setActiveTag("");
+                              setScope("all");
+                              setView("gallery");
+                              if (wasOpen) event.preventDefault();
+                            }}>
+                              <ChevronDown size={13} /><span>{MONTH_NAMES[Number(month) - 1]}</span><small>{formatNumber(monthCount)}</small>
+                            </summary>
+                            <div className="archive-days">
+                              {Object.entries(days).sort(([left], [right]) => right.localeCompare(left)).map(([day, dayCount]) => {
+                                const dateKey = `${monthKey}-${day}`;
+                                return (
+                                  <button
+                                    className={selectedDate === dateKey ? "archive-day archive-day-active" : "archive-day"}
+                                    key={dateKey}
+                                    onClick={() => {
+                                      setSelectedDate(dateKey);
+                                      setActiveTag("");
+                                      setScope("all");
+                                      setView("gallery");
+                                    }}
+                                  >
+                                    <span>{Number(day)} {MONTH_NAMES[Number(month) - 1]}</span><small>{formatNumber(dayCount)}</small>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </details>
+                        );
+                      })}
+                    </div>
+                  </details>
+                );
+              })}
+            </div>
+          )}
+          {!photos.length && !loading && !Object.keys(telegramDateArchive).length && <p className="archive-empty">Impor foto untuk mulai menjelajah.</p>}
         </div>
 
         <div className="sidebar-bottom">
@@ -1150,7 +1259,16 @@ function App() {
                 </div>
               )}
               {visiblePhotos.length > 0 && <p className="results-note">{formatNumber(visiblePhotos.length)} foto ditampilkan</p>}
-              <TelegramGallery onOpenTelegram={() => changeView("telegram")} />
+              <TelegramGallery
+                archive={telegramDateArchive}
+                selectedDate={selectedDate}
+                onSelectedDateChange={(date) => {
+                  setSelectedDate(date);
+                  setActiveTag("");
+                  setScope("all");
+                }}
+                onOpenTelegram={() => changeView("telegram")}
+              />
             </>
           )}
 

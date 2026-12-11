@@ -525,7 +525,7 @@ export class TelegramService {
     if (!Number.isSafeInteger(numericId) || numericId <= 0) {
       throw requestError("ID foto Telegram tidak valid.");
     }
-    const cacheKey = `gallery:${this.state.channelId}:${numericId}`;
+    const cacheKey = `gallery-large:${this.state.channelId}:${numericId}`;
     return this.getOrLoadThumbnail(cacheKey, async () => {
       const client = await this.requireAuthorized();
       const messages = await client.getMessages(this.getChannelPeer(), { ids: numericId });
@@ -538,10 +538,17 @@ export class TelegramService {
       }
       const thumbnail = image.sizes
         .filter((size) => size.className !== "PhotoPathSize" && size.className !== "PhotoSizeEmpty")
-        .reduce((smallest, current) => {
-          const currentSize = telegramSizeBytes(current);
-          const smallestSize = smallest ? telegramSizeBytes(smallest) : Number.POSITIVE_INFINITY;
-          return currentSize < smallestSize ? current : smallest;
+        .reduce((largest, current) => {
+          const currentArea = Number(current.w ?? 0) * Number(current.h ?? 0);
+          const largestArea = largest ? Number(largest.w ?? 0) * Number(largest.h ?? 0) : 0;
+          if (currentArea !== largestArea) {
+            if (currentArea && largestArea) return currentArea > largestArea ? current : largest;
+            if (currentArea) return current;
+            if (largestArea) return largest;
+          }
+          return telegramSizeBytes(current) > (largest ? telegramSizeBytes(largest) : Number.NEGATIVE_INFINITY)
+            ? current
+            : largest;
         }, undefined);
       if (!thumbnail && image.size > 2 * 1024 * 1024) {
         const error = new Error("Thumbnail foto ini tidak tersedia.");

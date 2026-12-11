@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { CalendarDays, ChevronLeft, ChevronRight, Cloud, CloudUpload, Images, LoaderCircle, Search } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, Cloud, CloudUpload, Images, LoaderCircle, Search, X } from "lucide-react";
 
 interface TelegramGalleryFile {
   id: number;
@@ -56,22 +56,29 @@ function formatSelectedDate(dateKey: string): string {
   return formatDate(dateKey);
 }
 
-export default function TelegramGallery({ onOpenTelegram }: { onOpenTelegram: () => void }) {
+export default function TelegramGallery({
+  archive,
+  selectedDate,
+  onSelectedDateChange,
+  onOpenTelegram,
+}: {
+  archive: TelegramDateArchive;
+  selectedDate: string;
+  onSelectedDateChange: (date: string) => void;
+  onOpenTelegram: () => void;
+}) {
   const [connection, setConnection] = useState<"loading" | "locked" | "disconnected" | "connected" | "error">("loading");
   const [connectionError, setConnectionError] = useState("");
   const [thumbnailCacheKey, setThumbnailCacheKey] = useState("");
-  const [archive, setArchive] = useState<TelegramDateArchive>({});
-  const [selectedYear, setSelectedYear] = useState("");
-  const [selectedMonth, setSelectedMonth] = useState("");
-  const [selectedDay, setSelectedDay] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [cursorStack, setCursorStack] = useState<string[]>([""]);
   const [page, setPage] = useState<TelegramGalleryPage | null>(null);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [pageError, setPageError] = useState("");
+  const [previewFile, setPreviewFile] = useState<TelegramGalleryFile | null>(null);
 
-  const selectedDate = [selectedYear, selectedMonth, selectedDay].filter(Boolean).join("-");
+  const [selectedYear = "", selectedMonth = "", selectedDay = ""] = selectedDate.split("-");
   const years = useMemo(() => Object.keys(archive).sort((left, right) => right.localeCompare(left)), [archive]);
   const months = useMemo(
     () => Object.keys(archive[selectedYear] ?? {}).sort((left, right) => right.localeCompare(left)),
@@ -81,6 +88,17 @@ export default function TelegramGallery({ onOpenTelegram }: { onOpenTelegram: ()
     () => Object.keys(archive[selectedYear]?.[selectedMonth] ?? {}).sort((left, right) => right.localeCompare(left)),
     [archive, selectedYear, selectedMonth],
   );
+  const thumbnailUrl = (fileId: number) =>
+    `/api/telegram/gallery/${fileId}/thumbnail?size=large&v=${encodeURIComponent(thumbnailCacheKey)}`;
+
+  useEffect(() => {
+    if (!previewFile) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPreviewFile(null);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [previewFile]);
 
   useEffect(() => {
     let active = true;
@@ -103,11 +121,7 @@ export default function TelegramGallery({ onOpenTelegram }: { onOpenTelegram: ()
           return;
         }
         setThumbnailCacheKey(status.thumbnailCacheKey);
-        const dates = await apiRequest<{ archive: TelegramDateArchive }>("/api/telegram/gallery/dates");
-        if (active) {
-          setArchive(dates.archive);
-          setConnection("connected");
-        }
+        setConnection("connected");
       } catch (error) {
         if (active) {
           setConnection("error");
@@ -174,9 +188,7 @@ export default function TelegramGallery({ onOpenTelegram }: { onOpenTelegram: ()
             <label>
               <span>Tahun</span>
               <select value={selectedYear} onChange={(event) => {
-                setSelectedYear(event.target.value);
-                setSelectedMonth("");
-                setSelectedDay("");
+                onSelectedDateChange(event.target.value);
                 resetCursor();
               }}>
                 <option value="">Semua tahun</option>
@@ -186,8 +198,8 @@ export default function TelegramGallery({ onOpenTelegram }: { onOpenTelegram: ()
             <label>
               <span>Bulan</span>
               <select value={selectedMonth} disabled={!selectedYear} onChange={(event) => {
-                setSelectedMonth(event.target.value);
-                setSelectedDay("");
+                const month = event.target.value;
+                onSelectedDateChange(month ? `${selectedYear}-${month}` : selectedYear);
                 resetCursor();
               }}>
                 <option value="">Semua bulan</option>
@@ -201,7 +213,8 @@ export default function TelegramGallery({ onOpenTelegram }: { onOpenTelegram: ()
             <label>
               <span>Tanggal</span>
               <select value={selectedDay} disabled={!selectedMonth} onChange={(event) => {
-                setSelectedDay(event.target.value);
+                const day = event.target.value;
+                onSelectedDateChange(day ? `${selectedYear}-${selectedMonth}-${day}` : `${selectedYear}-${selectedMonth}`);
                 resetCursor();
               }}>
                 <option value="">Semua tanggal</option>
@@ -224,9 +237,7 @@ export default function TelegramGallery({ onOpenTelegram }: { onOpenTelegram: ()
               <CalendarDays size={15} />
               <span>{selectedDate ? formatSelectedDate(selectedDate) : "Semua tanggal"}{search ? ` · “${search}”` : ""}</span>
               <button onClick={() => {
-                setSelectedYear("");
-                setSelectedMonth("");
-                setSelectedDay("");
+                onSelectedDateChange("");
                 setSearch("");
                 setSearchInput("");
                 resetCursor();
@@ -242,10 +253,14 @@ export default function TelegramGallery({ onOpenTelegram }: { onOpenTelegram: ()
               <div className="telegram-gallery-grid">
                 {page.files.map((file) => (
                   <article className="telegram-gallery-tile" key={file.id}>
-                    <div className="telegram-gallery-image">
-                      {file.hasThumbnail
-                        ? <img
-                          src={`/api/telegram/gallery/${file.id}/thumbnail?v=${encodeURIComponent(thumbnailCacheKey)}`}
+                    {file.hasThumbnail
+                      ? <button
+                        className="telegram-gallery-image telegram-gallery-image-button"
+                        aria-label={`Perbesar foto ${file.name}`}
+                        onClick={() => setPreviewFile(file)}
+                      >
+                        <img
+                          src={thumbnailUrl(file.id)}
                           alt={file.name}
                           loading="lazy"
                           onError={(event) => {
@@ -253,8 +268,8 @@ export default function TelegramGallery({ onOpenTelegram }: { onOpenTelegram: ()
                             event.currentTarget.parentElement?.classList.add("thumbnail-unavailable");
                           }}
                         />
-                        : <Images size={22} />}
-                    </div>
+                      </button>
+                      : <div className="telegram-gallery-image"><Images size={22} /></div>}
                     <span className="telegram-gallery-name">{file.name}</span>
                     <span className="telegram-gallery-meta">{formatDate(file.date)} · {formatBytes(file.size)}</span>
                   </article>
@@ -279,6 +294,18 @@ export default function TelegramGallery({ onOpenTelegram }: { onOpenTelegram: ()
             </div>
           )}
         </>
+      )}
+      {previewFile && (
+        <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setPreviewFile(null)}>
+          <section className="telegram-preview-dialog" role="dialog" aria-modal="true" aria-label="Pratinjau foto Telegram">
+            <button className="modal-close" onClick={() => setPreviewFile(null)} aria-label="Tutup pratinjau"><X size={18} /></button>
+            <img src={thumbnailUrl(previewFile.id)} alt={previewFile.name} />
+            <div className="telegram-preview-copy">
+              <strong>{previewFile.name}</strong>
+              <span>{formatDate(previewFile.date)} · {formatBytes(previewFile.size)}</span>
+            </div>
+          </section>
+        </div>
       )}
     </section>
   );

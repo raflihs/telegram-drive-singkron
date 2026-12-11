@@ -194,7 +194,7 @@ describe("Telegram Drive library", () => {
       {
         id: 9,
         date: 1_800_000_003,
-        photo: { sizes: [{ size: 20 }, { size: 40 }] },
+        photo: { sizes: [{ size: 40, w: 400, h: 400 }, { size: 20, w: 800, h: 800 }] },
       },
       {
         id: 8,
@@ -208,6 +208,7 @@ describe("Telegram Drive library", () => {
       { id: 7, date: 1_800_000_005, message: "channel text" },
     ];
     const downloadsByMessage = new Map();
+    const thumbnailsByMessage = new Map();
     const client = {
       connected: true,
       async checkAuthorization() { return true; },
@@ -219,6 +220,7 @@ describe("Telegram Drive library", () => {
       },
       async downloadMedia(message, output) {
         downloadsByMessage.set(message.id, (downloadsByMessage.get(message.id) ?? 0) + 1);
+        if (output?.thumb) thumbnailsByMessage.set(message.id, output.thumb.size);
         const content = Buffer.from(`photo-${message.id}`);
         if (typeof output === "string") {
           await writeFile(output, content);
@@ -263,6 +265,7 @@ describe("Telegram Drive library", () => {
     expect(telegramPhotoPage.files.map((file) => file.name)).toContain(`Photo_${telegramPhotoDate.replace(/-/g, "_")}_9.jpg`);
     expect(galleryThumbnail.data.toString()).toBe("photo-9");
     expect(downloadsByMessage.get(9)).toBe(1);
+    expect(thumbnailsByMessage.get(9)).toBe(20);
     expect(downloadsByMessage.get(11)).toBe(1);
     expect(dashboard).toEqual({
       messageCount: 7,
