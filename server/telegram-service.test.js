@@ -221,7 +221,7 @@ describe("Telegram Drive library", () => {
       async downloadMedia(message, output) {
         downloadsByMessage.set(message.id, (downloadsByMessage.get(message.id) ?? 0) + 1);
         if (output?.thumb) thumbnailsByMessage.set(message.id, output.thumb.size);
-        const content = Buffer.from(`photo-${message.id}`);
+        const content = Buffer.from(`full-resolution-photo-${message.id}`);
         if (typeof output === "string") {
           await writeFile(output, content);
           return output;
@@ -246,8 +246,9 @@ describe("Telegram Drive library", () => {
     const galleryPage = await service.listTelegramGallery({ date: "2026-06-14" });
     const telegramPhotoDate = new Date(1_800_000_003 * 1000).toISOString().slice(0, 10);
     const telegramPhotoPage = await service.listTelegramGallery({ date: telegramPhotoDate });
-    const galleryThumbnail = await service.getTelegramGalleryThumbnailData(9);
-    await service.getTelegramGalleryThumbnailData(9);
+    const galleryImage = await service.getTelegramGalleryImageData(9);
+    await service.getTelegramGalleryImageData(9);
+    const galleryDocumentImage = await service.getTelegramGalleryImageData(13);
     const dashboard = await service.getStorageDashboard();
     const downloaded = await service.prepareDriveFileDownload(12, directory);
     const oldPhotoPreview = await service.getDriveFileData(11, true);
@@ -262,10 +263,14 @@ describe("Telegram Drive library", () => {
     expect(scan.duplicates).toEqual(["BEACH.JPG"]);
     expect(galleryArchive.archive["2026"]["06"]["14"]).toBe(1);
     expect(galleryPage.files.map((file) => file.name)).toEqual(["2026_06_14_07_46_53_IMG_0429.jpg"]);
+    expect(galleryPage.files[0].hasImage).toBe(true);
     expect(telegramPhotoPage.files.map((file) => file.name)).toContain(`Photo_${telegramPhotoDate.replace(/-/g, "_")}_9.jpg`);
-    expect(galleryThumbnail.data.toString()).toBe("photo-9");
+    expect(galleryImage.data.toString()).toBe("full-resolution-photo-9");
+    expect(galleryDocumentImage.data.toString()).toBe("full-resolution-photo-13");
     expect(downloadsByMessage.get(9)).toBe(1);
-    expect(thumbnailsByMessage.get(9)).toBe(20);
+    expect(downloadsByMessage.get(13)).toBe(1);
+    expect(thumbnailsByMessage.has(9)).toBe(false);
+    expect(thumbnailsByMessage.has(13)).toBe(false);
     expect(downloadsByMessage.get(11)).toBe(1);
     expect(dashboard).toEqual({
       messageCount: 7,
@@ -276,9 +281,9 @@ describe("Telegram Drive library", () => {
       otherFileCount: 1,
     });
     expect(downloaded.name).toBe("Beach.jpg");
-    expect(await readFile(downloaded.path, "utf8")).toBe("photo-12");
+    expect(await readFile(downloaded.path, "utf8")).toBe("full-resolution-photo-12");
     expect(oldPhotoPreview.mimeType).toBe("image/jpeg");
-    expect(oldPhotoPreview.data.toString()).toBe("photo-11");
+    expect(oldPhotoPreview.data.toString()).toBe("full-resolution-photo-11");
     expect(Object.keys(zip.files).sort()).toEqual(["Beach-edit.jpg", "Beach.jpg"]);
   });
 });

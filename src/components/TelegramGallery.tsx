@@ -6,7 +6,7 @@ interface TelegramGalleryFile {
   name: string;
   size: number;
   date: string;
-  hasThumbnail: boolean;
+  hasImage: boolean;
 }
 
 interface TelegramGalleryPage {
@@ -88,8 +88,8 @@ export default function TelegramGallery({
     () => Object.keys(archive[selectedYear]?.[selectedMonth] ?? {}).sort((left, right) => right.localeCompare(left)),
     [archive, selectedYear, selectedMonth],
   );
-  const thumbnailUrl = (fileId: number) =>
-    `/api/telegram/gallery/${fileId}/thumbnail?size=large&v=${encodeURIComponent(thumbnailCacheKey)}`;
+  const imageUrl = (fileId: number) =>
+    `/api/telegram/gallery/${fileId}/image?v=${encodeURIComponent(thumbnailCacheKey)}`;
 
   useEffect(() => {
     if (!previewFile) return;
@@ -160,7 +160,7 @@ export default function TelegramGallery({
         <div>
           <p className="eyebrow">GALERI TELEGRAM</p>
           <h2>Foto di channel</h2>
-          <p>Thumbnail diambil langsung dari Telegram. Tanggal memakai pola nama file seperti <code>2026_06_14</code>.</p>
+          <p>Foto ditampilkan dalam resolusi aslinya dari Telegram. Tanggal memakai pola nama file seperti <code>2026_06_14</code>.</p>
         </div>
         <button className="button button-dark button-small" onClick={onOpenTelegram}>
           <CloudUpload size={15} />Buka Telegram Drive
@@ -253,14 +253,14 @@ export default function TelegramGallery({
               <div className="telegram-gallery-grid">
                 {page.files.map((file) => (
                   <article className="telegram-gallery-tile" key={file.id}>
-                    {file.hasThumbnail
+                    {file.hasImage
                       ? <button
                         className="telegram-gallery-image telegram-gallery-image-button"
                         aria-label={`Perbesar foto ${file.name}`}
                         onClick={() => setPreviewFile(file)}
                       >
                         <img
-                          src={thumbnailUrl(file.id)}
+                          src={imageUrl(file.id)}
                           alt={file.name}
                           loading="lazy"
                           onError={(event) => {
@@ -299,7 +299,7 @@ export default function TelegramGallery({
         <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setPreviewFile(null)}>
           <section className="telegram-preview-dialog" role="dialog" aria-modal="true" aria-label="Pratinjau foto Telegram">
             <button className="modal-close" onClick={() => setPreviewFile(null)} aria-label="Tutup pratinjau"><X size={18} /></button>
-            <img src={thumbnailUrl(previewFile.id)} alt={previewFile.name} />
+            <img src={imageUrl(previewFile.id)} alt={previewFile.name} />
             <div className="telegram-preview-copy">
               <strong>{previewFile.name}</strong>
               <span>{formatDate(previewFile.date)} · {formatBytes(previewFile.size)}</span>

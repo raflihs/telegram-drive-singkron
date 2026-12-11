@@ -508,9 +508,7 @@ export class TelegramService {
         size: image.size,
         date: image.dateKey ?? messageDateKey(message) ?? "",
         mimeType: image.mimeType,
-        hasThumbnail: image.sizes.some((size) =>
-          size.className !== "PhotoPathSize" && size.className !== "PhotoSizeEmpty",
-        ) || image.size <= 2 * 1024 * 1024,
+        hasImage: true,
       });
     }
     return {
@@ -520,12 +518,12 @@ export class TelegramService {
     };
   }
 
-  async getTelegramGalleryThumbnailData(messageId) {
+  async getTelegramGalleryImageData(messageId) {
     const numericId = Number(messageId);
     if (!Number.isSafeInteger(numericId) || numericId <= 0) {
       throw requestError("ID foto Telegram tidak valid.");
     }
-    const cacheKey = `gallery-large:${this.state.channelId}:${numericId}`;
+    const cacheKey = `gallery-image:${this.state.channelId}:${numericId}`;
     return this.getOrLoadThumbnail(cacheKey, async () => {
       const client = await this.requireAuthorized();
       const messages = await client.getMessages(this.getChannelPeer(), { ids: numericId });
@@ -536,30 +534,11 @@ export class TelegramService {
         error.statusCode = 404;
         throw error;
       }
-      const thumbnail = image.sizes
-        .filter((size) => size.className !== "PhotoPathSize" && size.className !== "PhotoSizeEmpty")
-        .reduce((largest, current) => {
-          const currentArea = Number(current.w ?? 0) * Number(current.h ?? 0);
-          const largestArea = largest ? Number(largest.w ?? 0) * Number(largest.h ?? 0) : 0;
-          if (currentArea !== largestArea) {
-            if (currentArea && largestArea) return currentArea > largestArea ? current : largest;
-            if (currentArea) return current;
-            if (largestArea) return largest;
-          }
-          return telegramSizeBytes(current) > (largest ? telegramSizeBytes(largest) : Number.NEGATIVE_INFINITY)
-            ? current
-            : largest;
-        }, undefined);
-      if (!thumbnail && image.size > 2 * 1024 * 1024) {
-        const error = new Error("Thumbnail foto ini tidak tersedia.");
-        error.statusCode = 404;
-        throw error;
-      }
-      const data = await client.downloadMedia(message, thumbnail ? { thumb: thumbnail } : {});
+      const data = await client.downloadMedia(message);
       if (!Buffer.isBuffer(data) || !data.length) {
-        throw requestError("Telegram tidak mengembalikan thumbnail foto.", 502);
+        throw requestError("Telegram tidak mengembalikan data foto.", 502);
       }
-      return { data, mimeType: thumbnail ? "image/jpeg" : image.mimeType };
+      return { data, mimeType: image.mimeType };
     });
   }
 

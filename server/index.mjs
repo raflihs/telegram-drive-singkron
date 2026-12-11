@@ -225,9 +225,9 @@ app.get("/api/telegram/gallery", ...authenticated, async (request, response, nex
   }
 });
 
-app.get("/api/telegram/gallery/:id/thumbnail", ...authenticated, async (request, response, next) => {
+app.get("/api/telegram/gallery/:id/image", ...authenticated, async (request, response, next) => {
   try {
-    const file = await telegram.getTelegramGalleryThumbnailData(request.params.id);
+    const file = await telegram.getTelegramGalleryImageData(request.params.id);
     response.setHeader("Cache-Control", "private, max-age=3600");
     response.setHeader("Vary", "Cookie");
     response.type(file.mimeType).send(file.data);
