@@ -1,0 +1,427 @@
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { unlink } from "node:fs/promises";
+import { Api, errors, TelegramClient } from "teleproto";
+import { CustomFile } from "teleproto/client/uploads";
+import { StringSession } from "teleproto/sessions";
+
+const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+function isSessionPasswordNeeded(error) {
+  return error instanceof errors.SessionPasswordNeededError ||
+    error?.errorMessage === "SESSION_PASSWORD_NEEDED" ||
+    error?.message?.includes("SESSION_PASSWORD_NEEDED");
+}
+
+function fileNameFromMessage(message) {
+  const document = message.document;
+  if (!document) return "";
+  const attribute = document.attributes?.find((item) => item.className === "DocumentAttributeFilename");
+  return attribute?.fileName ?? "";
+}
+
+function serializeJob(job) {
+  return {
+    id: job.id,
+    status: job.status,
+    files: job.files.map(({ name, size, status, progress, error }) => ({
+      name, size, status, progress, error,
+    })),
+    createdAt: job.createdAt,
+  };
+}
+
+export class TelegramService {
+  constructor(store, state = {}) {
+    this.store = store;
+    this.state = state;
+    this.client = null;
+    this.credentials = null;
+    this.pendingAuth = null;
+    this.jobs = new Map();
+    this.uploadRunner = Promise.resolve();
+  }
+
+  get credentialsConfigured() {
+    return Boolean(process.env.TELEGRAM_API_ID && process.env.TELEGRAM_API_HASH);
+  }
+
+  async status() {
+    if (this.credentialsConfigured && this.state.session) {
+      await this.ensureClient();
+      if (this.client && await this.client.checkAuthorization()) {
+        const user = await this.client.getMe();
+        return {
+          configured: true,
+          connected: true,
+          account: [user.firstName, user.lastName].filter(Boolean).join(" ") || user.username || String(user.id),
+          channel: this.state.channelTitle ?? "",
+        };
+      }
+    }
+    return {
+      configured: this.credentialsConfigured,
+      connected: false,
+      account: "",
+      channel: "",
+    };
+  }
+
+  async ensureClient() {
+    if (!this.credentialsConfigured) {
+      throw new Error("TELEGRAM_API_ID dan TELEGRAM_API_HASH belum diatur pada file .env.");
+    }
+    this.credentials = {
+      apiId: Number(process.env.TELEGRAM_API_ID),
+      apiHash: process.env.TELEGRAM_API_HASH,
+    };
+    if (!Number.isInteger(this.credentials.apiId) || this.credentials.apiId <= 0) {
+      throw new Error("TELEGRAM_API_ID harus berupa angka positif.");
+    }
+    if (!this.client) {
+      this.client = new TelegramClient(
+        new StringSession(this.state.session ?? ""),
+        this.credentials.apiId,
+        this.credentials.apiHash,
+        { connectionRetries: 5, requestRetries: 3, floodSleepThreshold: 0 },
+      );
+    }
+    if (!this.client.connected) await this.client.connect();
+    return this.client;
+  }
+
+  async requireAuthorized() {
+    const client = await this.ensureClient();
+    if (!await client.checkAuthorization()) {
+      throw new Error("Akun Telegram belum terhubung. Masukkan nomor telepon untuk memulai.");
+    }
+    return client;
+  }
+
+  async sendCode(phoneNumber) {
+    const normalizedPhone = String(phoneNumber ?? "").trim();
+    if (!/^\+[1-9]\d{6,14}$/.test(normalizedPhone)) {
+      throw new Error("Masukkan nomor telepon internasional, contohnya +628123456789.");
+    }
+    const client = await this.ensureClient();
+    const sent = await client.sendCode(this.credentials, normalizedPhone);
+    this.pendingAuth = { phoneNumber: normalizedPhone, phoneCodeHash: sent.phoneCodeHash };
+    return { delivery: sent.isCodeViaApp ? "Telegram" : "SMS" };
+  }
+
+  async finishLogin() {
+    const user = await this.client.getMe();
+    if (!user) throw new Error("Telegram tidak mengembalikan informasi akun.");
+    this.state.session = this.client.session.save();
+    this.state.ownerId = String(user.id);
+    await this.store.write(this.state);
+    this.pendingAuth = null;
+    return this.status();
+  }
+
+  async verifyCode(code) {
+    if (!this.pendingAuth || !this.client) {
+      throw new Error("Kode login sudah kedaluwarsa. Minta kode baru.");
+    }
+    try {
+      await this.client.invoke(new Api.auth.SignIn({
+        phoneNumber: this.pendingAuth.phoneNumber,
+        phoneCodeHash: this.pendingAuth.phoneCodeHash,
+        phoneCode: String(code ?? "").trim(),
+      }));
+      return { result: "connected", status: await this.finishLogin() };
+    } catch (error) {
+      if (isSessionPasswordNeeded(error)) return { result: "password_required" };
+      throw error;
+    }
+  }
+
+  async verifyPassword(password) {
+    if (!this.client || !this.pendingAuth) {
+      throw new Error("Sesi verifikasi berakhir. Minta kode Telegram baru.");
+    }
+    await this.client.signInWithPassword(this.credentials, {
+      password: async () => String(password ?? ""),
+      onError: (error) => { throw error; },
+    });
+    return this.finishLogin();
+  }
+
+  async setupChannel() {
+    const client = await this.requireAuthorized();
+    if (this.state.channelId && this.state.channelAccessHash) {
+      const user = await client.getMe();
+      if (String(user.id) !== this.state.ownerId) {
+        throw new Error("Channel tersimpan untuk akun Telegram lain.");
+      }
+      const peer = this.getChannelPeer();
+      await client.getEntity(peer);
+      return { title: this.state.channelTitle };
+    }
+
+    for await (const dialog of client.iterDialogs({ limit: undefined })) {
+      const entity = dialog.entity;
+      if (entity?.className === "Channel" && entity.title === "Telegram Drive" && !entity.megagroup) {
+        await this.saveChannel(entity, client);
+        return { title: entity.title };
+      }
+    }
+
+    const created = await client.invoke(new Api.channels.CreateChannel({
+      title: "Telegram Drive",
+      about: "Private file storage for Luma photo converter.",
+      broadcast: true,
+      megagroup: false,
+    }));
+    const channel = created.chats.find((chat) => chat.className === "Channel");
+    if (!channel?.accessHash) throw new Error("Telegram tidak mengembalikan channel yang dapat diakses.");
+    await this.saveChannel(channel, client);
+    return { title: channel.title };
+  }
+
+  async saveChannel(channel, client) {
+    const user = await client.getMe();
+    this.state.channelId = String(channel.id);
+    this.state.channelAccessHash = String(channel.accessHash);
+    this.state.channelTitle = channel.title;
+    this.state.ownerId = String(user.id);
+    this.state.session = client.session.save();
+    await this.store.write(this.state);
+  }
+
+  getChannelPeer() {
+    if (!this.state.channelId || !this.state.channelAccessHash) {
+      throw new Error("Channel privat Telegram Drive belum dibuat.");
+    }
+    return new Api.InputPeerChannel({
+      channelId: BigInt(this.state.channelId),
+      accessHash: BigInt(this.state.channelAccessHash),
+    });
+  }
+
+  async createUploadJob(files) {
+    await this.requireAuthorized();
+    if (!this.state.channelId) throw new Error("Buat channel Telegram Drive sebelum mengunggah.");
+    const job = {
+      id: randomUUID(),
+      status: "queued",
+      createdAt: new Date().toISOString(),
+      cancelRequested: false,
+      files: files.map((file) => ({
+        path: file.path,
+        name: path.basename(file.originalname).replace(/[\u0000-\u001f]/g, "").trim(),
+        size: file.size,
+        status: "queued",
+        progress: 0,
+        error: "",
+      })),
+    };
+    if (job.files.some((file) => !file.name || !/\.jpe?g$/i.test(file.name))) {
+      await Promise.all(job.files.map((file) => unlink(file.path).catch((error) => {
+        if (error.code !== "ENOENT") console.error("Temporary Telegram upload could not be removed.", error);
+      })));
+      throw new Error("Telegram Drive hanya menerima file JPG/JPEG dengan nama yang valid.");
+    }
+    this.jobs.set(job.id, job);
+    this.enqueueJob(job);
+    return serializeJob(job);
+  }
+
+  enqueueJob(job) {
+    const queued = this.uploadRunner.then(() => this.runUploadJob(job));
+    this.uploadRunner = queued.catch((error) => {
+      console.error("Telegram upload queue failed unexpectedly.", error);
+      job.status = "failed";
+      for (const file of job.files) {
+        if (file.status === "queued" || file.status === "uploading") {
+          file.status = "failed";
+          file.error = error instanceof Error ? error.message : String(error);
+        }
+      }
+    });
+  }
+
+  getJob(id) {
+    const job = this.jobs.get(id);
+    return job ? serializeJob(job) : null;
+  }
+
+  cancelJob(id) {
+    const job = this.jobs.get(id);
+    if (!job) return null;
+    job.cancelRequested = true;
+    return serializeJob(job);
+  }
+
+  async retryJob(id) {
+    const job = this.jobs.get(id);
+    if (!job) return null;
+    if (!["failed", "cancelled", "complete"].includes(job.status)) {
+      throw new Error("Tunggu upload yang sedang berjalan selesai sebelum mencoba ulang.");
+    }
+    const retryable = job.files.filter((file) => file.status === "failed");
+    if (!retryable.length) throw new Error("Tidak ada file gagal yang dapat dicoba ulang.");
+    job.cancelRequested = false;
+    job.status = "queued";
+    for (const file of retryable) {
+      file.status = "queued";
+      file.progress = 0;
+      file.error = "";
+    }
+    this.enqueueJob(job);
+    return serializeJob(job);
+  }
+
+  async waitForFloodWait(job, seconds) {
+    let remaining = seconds;
+    job.status = `waiting:${remaining}`;
+    while (remaining > 0 && !job.cancelRequested) {
+      await delay(1000);
+      remaining -= 1;
+      job.status = `waiting:${remaining}`;
+    }
+    return !job.cancelRequested;
+  }
+
+  async getExistingFilenames(job, client, channel) {
+    for (let attempt = 0; ; attempt += 1) {
+      const names = new Set();
+      try {
+        for await (const message of client.iterMessages(channel, { limit: undefined })) {
+          if (job.cancelRequested) break;
+          const name = fileNameFromMessage(message);
+          if (name) names.add(name.toLocaleLowerCase());
+        }
+        return names;
+      } catch (error) {
+        if (!Number.isInteger(error?.seconds) || attempt >= 2 || !await this.waitForFloodWait(job, error.seconds)) {
+          throw error;
+        }
+        job.status = "running";
+      }
+    }
+  }
+
+  async runUploadJob(job) {
+    job.status = "running";
+    try {
+      const client = await this.requireAuthorized();
+      const channel = this.getChannelPeer();
+      const existing = await this.getExistingFilenames(job, client, channel);
+
+      for (const file of job.files) {
+        if (file.status !== "queued") continue;
+        if (job.cancelRequested) {
+          file.status = "cancelled";
+          continue;
+        }
+        if (existing.has(file.name.toLocaleLowerCase())) {
+          file.status = "skipped";
+          file.error = "Nama file sudah ada di Telegram Drive.";
+          continue;
+        }
+
+        file.status = "uploading";
+        let attempts = 0;
+        while (true) {
+          const progressCallback = (progress) => {
+            file.progress = Math.max(0, Math.min(100, Math.round(progress * 100)));
+          };
+          Object.defineProperty(progressCallback, "isCanceled", {
+            get: () => job.cancelRequested,
+          });
+          try {
+            await client.sendFile(channel, {
+              file: new CustomFile(file.name, file.size, file.path),
+              fileSize: file.size,
+              attributes: [new Api.DocumentAttributeFilename({ fileName: file.name })],
+              forceDocument: true,
+              workers: 1,
+              progressCallback,
+            });
+            file.status = "complete";
+            file.progress = 100;
+            existing.add(file.name.toLocaleLowerCase());
+            break;
+          } catch (error) {
+            if (job.cancelRequested) {
+              file.status = "cancelled";
+              break;
+            }
+            if (Number.isInteger(error?.seconds) && attempts < 3) {
+              attempts += 1;
+              if (await this.waitForFloodWait(job, error.seconds)) {
+                job.status = "running";
+                continue;
+              }
+              file.status = "cancelled";
+              break;
+            }
+            file.status = "failed";
+            file.error = error instanceof Error ? error.message : String(error);
+            break;
+          }
+        }
+        if (job.cancelRequested) break;
+      }
+    } catch (error) {
+      const pending = job.files.filter((file) => file.status === "queued");
+      for (const file of pending) {
+        file.status = "failed";
+        file.error = error instanceof Error ? error.message : String(error);
+      }
+    } finally {
+      if (job.cancelRequested) {
+        for (const file of job.files) {
+          if (file.status === "queued" || file.status === "uploading") file.status = "cancelled";
+        }
+      }
+      if (job.files.some((file) => file.status === "failed")) job.status = "failed";
+      else if (job.files.some((file) => file.status === "cancelled")) job.status = "cancelled";
+      else job.status = "complete";
+      for (const file of job.files) {
+        if (file.status !== "failed") {
+          await unlink(file.path).catch((error) => {
+            if (error.code !== "ENOENT") console.error("Temporary Telegram upload could not be removed.", error);
+          });
+        }
+      }
+    }
+  }
+
+  async disconnect() {
+    const activeJob = Array.from(this.jobs.values()).some((job) =>
+      ["queued", "running"].includes(job.status) || job.status.startsWith("waiting:"),
+    );
+    if (activeJob) throw new Error("Batalkan atau tunggu upload selesai sebelum memutuskan akun.");
+    if (this.client?.connected && await this.client.checkAuthorization()) {
+      await this.client.logOut();
+    }
+    this.client = null;
+    this.pendingAuth = null;
+    this.state = {};
+    await this.store.clear();
+    return { disconnected: true };
+  }
+
+  async close() {
+    for (const job of this.jobs.values()) {
+      if (["queued", "running"].includes(job.status) || job.status.startsWith("waiting:")) {
+        job.cancelRequested = true;
+      }
+    }
+    await this.uploadRunner;
+    if (this.client?.connected) {
+      this.state.session = this.client.session.save();
+      await this.store.write(this.state);
+      await this.client.disconnect();
+    }
+    for (const job of this.jobs.values()) {
+      for (const file of job.files) {
+        await unlink(file.path).catch((error) => {
+          if (error.code !== "ENOENT") console.error("Temporary Telegram upload could not be removed.", error);
+        });
+      }
+    }
+  }
+}

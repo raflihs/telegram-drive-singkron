@@ -4,3 +4,12 @@ __pycache__/
 build/
 dist/
 *.spec
+node_modules/
+site/
+.env
+.env.*
+!.env.example
+.data/
+public/sql-wasm.wasm
+public/sql-wasm-browser.wasm
+*.tsbuildinfo
