@@ -3,22 +3,18 @@ services:
     name: luma-telegram-drive
     runtime: node
     region: singapore
-    plan: 0.5c-512mb
+    plan: free
     branch: main
     buildCommand: npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /api/auth/status
-    disk:
-      name: luma-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: NODE_ENV
         value: production
       - key: HOST
         value: 0.0.0.0
       - key: DATA_DIR
-        value: /var/data
+        value: /tmp/luma-data
       - key: APP_PASSWORD
         generateValue: true
       - key: TELEGRAM_SESSION_KEY

@@ -53,17 +53,17 @@ npm start
 
 Server Node menyajikan berkas `site/` sekaligus API Telegram pada port `8787` (dapat diubah dengan `API_PORT` atau `PORT`). Deploy sebagai layanan Node dengan HTTPS, `HOST=0.0.0.0`, `APP_PASSWORD` kuat, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_SESSION_KEY`, dan penyimpanan persisten privat untuk `.data/`. Jangan deploy hanya folder `site/` ke hosting statis jika ingin memakai Telegram Drive. Jangan menaruh `.env`, kunci sesi, atau `.data/` di Git atau direktori publik.
 
-## Deploy online dari GitHub dengan Render
+## Deploy online gratis dari GitHub dengan Render
 
 GitHub menyimpan kode sumber, tetapi GitHub Pages hanya melayani file statis dan tidak dapat menjalankan backend Node/Telegram Luma. Blueprint [render.yaml](./render.yaml) menyiapkan aplikasi full-stack di Render; setiap push ke branch `main` akan dideploy otomatis setelah repository dihubungkan.
 
-> **Biaya dan penyimpanan:** Blueprint ini menggunakan layanan web berbayar minimum Render dan disk persisten 1 GB. Render Free tidak mendukung disk persisten; tanpa disk, sesi Telegram terenkripsi akan hilang saat restart/deploy. Periksa harga yang ditampilkan Render sebelum menekan **Apply**.
+> **Gratis dengan batasan:** Blueprint menggunakan layanan web Render Free tanpa disk berbayar. Layanan gratis tidur setelah 15 menit tidak aktif dan dapat butuh sekitar satu menit untuk hidup kembali. Penyimpanan server bersifat sementara; setelah tidur, restart, atau deploy, sesi dan pilihan channel Telegram perlu disiapkan ulang. Jangan tambahkan metode pembayaran ke Render jika ingin menghindari biaya; jika kuota gratis habis, layanan dapat ditangguhkan sampai kuota bulanan pulih.
 
 1. Masuk ke Render, pilih **New → Blueprint**, lalu hubungkan repository GitHub `raflihs/telegram-drive-singkron` dan branch `main`.
-2. Tinjau layanan, region Singapore, plan, serta disk yang ditampilkan. Lanjutkan hanya jika setuju dengan biayanya.
+2. Pastikan plan yang ditampilkan adalah **Free** dan tidak ada disk berbayar sebelum menekan **Apply**.
 3. Saat diminta, isi `TELEGRAM_API_ID` dan `TELEGRAM_API_HASH` sebagai environment variables rahasia di Render. Blueprint membuat `APP_PASSWORD` dan `TELEGRAM_SESSION_KEY` secara acak; jangan menaruh nilainya di repository atau file `.env`.
 4. Setelah deploy selesai, buka URL `onrender.com` yang diberikan Render. Lihat nilai `APP_PASSWORD` pada halaman Environment service untuk login ke Luma, lalu hubungkan akun Telegram melalui aplikasi.
-5. Setelah menghubungkan Telegram, sesi tersimpan terenkripsi di disk persisten. Deploy berikutnya akan otomatis mengikuti push ke `main`.
+5. Deploy berikutnya akan otomatis mengikuti push ke `main`. Jika layanan tidur atau restart, login Telegram dan pilih channel lagi.
 
 Foto galeri lokal tetap disimpan di browser/perangkat masing-masing dan tidak ikut tersinkron ke Render. Server yang online menyediakan backend Telegram untuk pengguna yang mengetahui kata sandi aplikasi.
 
