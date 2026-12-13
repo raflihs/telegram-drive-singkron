@@ -1310,6 +1310,28 @@ function App() {
                   </button>
                 </div>
               </section>
+              <div className="conversion-footer converter-upload-setting">
+                <div>
+                  <label className="convert-upload-option">
+                    <input
+                      type="checkbox"
+                      checked={uploadConverted}
+                      onChange={(event) => {
+                        const enabled = event.target.checked;
+                        setUploadConverted(enabled);
+                        localStorage.setItem("luma-conversion-upload-telegram", String(enabled));
+                      }}
+                    />
+                    <CloudUpload size={14} />
+                    <span>Otomatis unggah JPG ke Telegram Drive setelah konversi</span>
+                  </label>
+                  {uploadConverted && (
+                    <span className="convert-upload-hint">
+                      JPG tetap disimpan atau diunduh, lalu otomatis dikirim ke Telegram. Jika belum terhubung, aplikasi akan meminta login.
+                    </span>
+                  )}
+                </div>
+              </div>
               {heicPhotos.length > 0 ? (
                 <>
                   <div className="converter-toolbar">
@@ -1333,24 +1355,6 @@ function App() {
                   </div>
                   <div className="conversion-footer">
                     <div><strong>{selectedForConversion.size ? `${selectedForConversion.size} foto siap dikonversi` : "Pilih foto HEIC untuk mulai"}</strong><span>{conversionOutputDirectory ? `JPG disimpan satu per satu ke folder ${conversionOutputDirectory.name}.` : conversionBrowserDownloads ? "JPG diunduh satu per satu ke folder unduhan browser; lokasi folder diatur melalui pengaturan browser." : "Pilih folder tujuan atau gunakan unduhan browser."}</span><span>Resolusi asli dipertahankan; kualitas JPEG 98%.</span>
-                      <label className="convert-upload-option">
-                        <input
-                          type="checkbox"
-                          checked={uploadConverted}
-                          onChange={(event) => {
-                            const enabled = event.target.checked;
-                            setUploadConverted(enabled);
-                            localStorage.setItem("luma-conversion-upload-telegram", String(enabled));
-                          }}
-                        />
-                        <CloudUpload size={14} />
-                        <span>Otomatis unggah JPG ke Telegram Drive setelah konversi</span>
-                      </label>
-                      {uploadConverted && (
-                        <span className="convert-upload-hint">
-                          JPG tetap disimpan atau diunduh, lalu otomatis dikirim ke Telegram. Jika belum terhubung, aplikasi akan meminta login.
-                        </span>
-                      )}
                     </div>
                     <button className="button button-coral" disabled={!selectedForConversion.size || (!conversionOutputDirectory && !conversionBrowserDownloads) || Boolean(conversionProgress)} onClick={() => void convertSelected()}>
                       {uploadConverted ? <CloudUpload size={17} /> : <ArrowDownToLine size={17} />}
