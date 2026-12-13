@@ -391,7 +391,9 @@ function App() {
   );
   const [conversionDetails, setConversionDetails] = useState<ConversionDetail[]>([]);
   const [terminalLogWarning, setTerminalLogWarning] = useState(false);
-  const [uploadConverted, setUploadConverted] = useState(false);
+  const [uploadConverted, setUploadConverted] = useState(() =>
+    localStorage.getItem("luma-conversion-upload-telegram") === "true",
+  );
   const [pendingTelegramFiles, setPendingTelegramFiles] = useState<File[]>([]);
   const [loading, setLoading] = useState(true);
   const [importProgress, setImportProgress] = useState("");
@@ -1335,10 +1337,14 @@ function App() {
                         <input
                           type="checkbox"
                           checked={uploadConverted}
-                          onChange={(event) => setUploadConverted(event.target.checked)}
+                          onChange={(event) => {
+                            const enabled = event.target.checked;
+                            setUploadConverted(enabled);
+                            localStorage.setItem("luma-conversion-upload-telegram", String(enabled));
+                          }}
                         />
                         <CloudUpload size={14} />
-                        <span>Setelah konversi, unggah JPG ke Telegram Drive</span>
+                        <span>Otomatis unggah JPG ke Telegram Drive setelah konversi</span>
                       </label>
                       {uploadConverted && (
                         <span className="convert-upload-hint">
