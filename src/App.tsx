@@ -535,9 +535,13 @@ function App() {
   const importFiles = async (inputFiles: FileList | File[], returnView: View = "gallery") => {
     if (importProgress) return;
     const chosen = Array.from(inputFiles);
-    const accepted = chosen.filter(isSupportedImageFile);
+    const accepted = chosen.filter((file) =>
+      returnView === "converter" ? isHeicFile(file) : isSupportedImageFile(file),
+    );
     if (!accepted.length) {
-      setErrorMessage("Tidak ada foto yang didukung. Pilih HEIC, HEIF, JPG, PNG, WebP, atau AVIF.");
+      setErrorMessage(returnView === "converter"
+        ? "File yang dipilih bukan HEIC/HEIF. Pilih foto HEIC/HEIF di konverter atau gunakan impor galeri."
+        : "Tidak ada foto yang didukung. Pilih HEIC, HEIF, JPG, PNG, WebP, atau AVIF.");
       return;
     }
     const filtered = filterPairedOriginals(accepted);
@@ -1121,7 +1125,7 @@ function App() {
           <div className="breadcrumb"><span>Ruang foto</span><span className="breadcrumb-dot">/</span><strong>{view === "converter" ? "Konversi" : view === "overview" ? "Ringkasan" : view === "telegram" ? "Telegram Drive" : "Galeri"}</strong></div>
           <div className="topbar-actions">
             <span className="local-status"><span />{view === "telegram" ? "Upload manual" : view === "gallery" ? "Perangkat + Telegram" : "Tersimpan di perangkat"}</span>
-            {view !== "telegram" && <button className="button button-dark button-small" onClick={() => folderInput.current?.click()}><FolderOpen size={16} />Impor folder</button>}
+            {view !== "telegram" && view !== "converter" && <button className="button button-dark button-small" onClick={() => folderInput.current?.click()}><FolderOpen size={16} />Impor folder</button>}
           </div>
         </header>
 
