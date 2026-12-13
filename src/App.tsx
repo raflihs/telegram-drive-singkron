@@ -385,7 +385,10 @@ function App() {
   const [selectedPhoto, setSelectedPhoto] = useState<PhotoRecord | null>(null);
   const [selectedForConversion, setSelectedForConversion] = useState<Set<string>>(new Set());
   const [conversionOutputDirectory, setConversionOutputDirectory] = useState<FileSystemDirectoryHandle | null>(null);
-  const [conversionBrowserDownloads, setConversionBrowserDownloads] = useState(false);
+  const [conversionBrowserDownloads, setConversionBrowserDownloads] = useState(() =>
+    typeof window !== "undefined" &&
+    typeof (window as Window & { showDirectoryPicker?: unknown }).showDirectoryPicker !== "function",
+  );
   const [conversionDetails, setConversionDetails] = useState<ConversionDetail[]>([]);
   const [terminalLogWarning, setTerminalLogWarning] = useState(false);
   const [uploadConverted, setUploadConverted] = useState(false);
@@ -1288,8 +1291,14 @@ function App() {
                   <button className="button button-outline button-small" disabled={Boolean(conversionProgress)} onClick={() => void chooseConversionOutputFolder()}>
                     <FolderOpen size={14} />Pilih folder tujuan
                   </button>
-                  <button className="text-button" disabled={Boolean(conversionProgress)} onClick={useBrowserDownloadFolder}>
-                    Gunakan folder unduhan browser
+                  <button
+                    className="button button-outline button-small"
+                    aria-pressed={conversionBrowserDownloads}
+                    title="Setiap JPG diunduh terpisah. Lokasi penyimpanan mengikuti pengaturan unduhan browser."
+                    disabled={Boolean(conversionProgress)}
+                    onClick={useBrowserDownloadFolder}
+                  >
+                    <ArrowDownToLine size={14} />Unduh JPG ke folder browser
                   </button>
                   <button className="button button-dark button-small" disabled={Boolean(importProgress || conversionProgress)} onClick={() => converterFileInput.current?.click()}>
                     <Images size={14} />Pilih foto HEIC
