@@ -3,23 +3,29 @@ export interface TelegramUploadAsset {
   thumbnail: File;
 }
 
-export function normalizeTelegramDuplicateName(name: string): string {
-  return name.replace(/\s*\(\d+\)(?=\.[^.]+$)/, "").toLocaleLowerCase();
+export function normalizeTelegramDuplicateName(name: string, allowNumberedCopies = false): string {
+  const normalized = name.toLocaleLowerCase();
+  return allowNumberedCopies ? normalized : normalized.replace(/\s*\(\d+\)(?=\.[^.]+$)/, "");
 }
 
-export function removeDuplicateNamedCopies<T extends Pick<File, "name">>(files: T[]): T[] {
+export function removeDuplicateNamedCopies<T extends Pick<File, "name">>(
+  files: T[],
+  allowNumberedCopies = false,
+): T[] {
   const winners = new Map<string, T>();
   const isNumberedCopy = (name: string) => /\s*\(\d+\)(?=\.[^.]+$)/.test(name);
 
   for (const file of files) {
-    const key = normalizeTelegramDuplicateName(file.name);
+    const key = normalizeTelegramDuplicateName(file.name, allowNumberedCopies);
     const current = winners.get(key);
-    if (!current || (isNumberedCopy(current.name) && !isNumberedCopy(file.name))) {
+    if (!current || (!allowNumberedCopies && isNumberedCopy(current.name) && !isNumberedCopy(file.name))) {
       winners.set(key, file);
     }
   }
 
-  return files.filter((file) => winners.get(normalizeTelegramDuplicateName(file.name)) === file);
+  return files.filter((file) =>
+    winners.get(normalizeTelegramDuplicateName(file.name, allowNumberedCopies)) === file,
+  );
 }
 
 function canvasBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {

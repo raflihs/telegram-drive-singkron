@@ -13,6 +13,15 @@ describe("Telegram upload preparation", () => {
     expect(removeDuplicateNamedCopies([copy, other, original])).toEqual([other, original]);
   });
 
+  it("allows (1) filenames as separate uploads when requested", () => {
+    const copy = new File(["copy"], "IMG_1732 (1).jpg");
+    const original = new File(["original"], "IMG_1732.jpg");
+    const exactCopy = new File(["exact copy"], "IMG_1732.jpg");
+
+    expect(normalizeTelegramDuplicateName(copy.name, true)).toBe("img_1732 (1).jpg");
+    expect(removeDuplicateNamedCopies([copy, original, exactCopy], true)).toEqual([copy, original]);
+  });
+
   it("re-encodes photos at 80% JPEG quality and creates a 320px preview", async () => {
     const qualities: number[] = [];
     const dimensions: Array<[number, number]> = [];

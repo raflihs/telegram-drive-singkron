@@ -124,6 +124,50 @@ describe("Telegram upload jobs", () => {
       status: "complete",
     });
   });
+
+  it("allows numbered filename variants on mobile while still skipping exact existing names", async () => {
+    vi.stubEnv("TELEGRAM_API_ID", "12345");
+    vi.stubEnv("TELEGRAM_API_HASH", "test-api-hash");
+    const directory = await mkdtemp(path.join(os.tmpdir(), "luma-mobile-upload-"));
+    temporaryDirectories.push(directory);
+    const numberedPath = path.join(directory, "photo-numbered.jpg");
+    await writeFile(numberedPath, "numbered-photo");
+    const uploadedNames = [];
+    const client = {
+      connected: true,
+      async checkAuthorization() { return true; },
+      async *iterMessages() {
+        yield {
+          document: {
+            attributes: [{ className: "DocumentAttributeFilename", fileName: "photo.jpg" }],
+          },
+        };
+      },
+      async sendFile(channel, options) {
+        uploadedNames.push(options.file.name);
+      },
+    };
+    const service = new TelegramService({ write: vi.fn() }, {
+      channelId: "123",
+      channelAccessHash: "456",
+    });
+    service.client = client;
+
+    const strictScan = await service.scanDuplicateFilenames(["photo (1).jpg"]);
+    const mobileScan = await service.scanDuplicateFilenames(
+      ["photo (1).jpg", "photo.jpg"],
+      { allowNumberedCopies: true },
+    );
+    const created = await service.createUploadJob([
+      { path: numberedPath, originalname: "photo (1).jpg", size: 14 },
+    ], [], { allowNumberedCopies: true });
+    await service.uploadRunner;
+
+    expect(strictScan.duplicates).toEqual(["photo (1).jpg"]);
+    expect(mobileScan.duplicates).toEqual(["photo.jpg"]);
+    expect(service.getJob(created.id).files[0].status).toBe("complete");
+    expect(uploadedNames).toEqual(["photo (1).jpg"]);
+  });
 });
 
 describe("Telegram Drive library", () => {

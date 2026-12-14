@@ -38,10 +38,11 @@ function safeFileNameFromMessage(message) {
     .slice(0, 255);
 }
 
-function filenameDuplicateKey(fileName) {
-  return path.basename(fileName)
-    .replace(/\s*\(\d+\)(?=\.[^.]+$)/, "")
-    .toLocaleLowerCase();
+function filenameDuplicateKey(fileName, allowNumberedCopies = false) {
+  const normalized = path.basename(fileName).toLocaleLowerCase();
+  return allowNumberedCopies
+    ? normalized
+    : normalized.replace(/\s*\(\d+\)(?=\.[^.]+$)/, "");
 }
 
 function dateFromFileName(fileName) {
@@ -712,7 +713,7 @@ export class TelegramService {
     return value;
   }
 
-  async createUploadJob(files, thumbnails = []) {
+  async createUploadJob(files, thumbnails = [], { allowNumberedCopies = false } = {}) {
     await this.requireAuthorized();
     if (!this.state.channelId) throw new Error("Buat channel Telegram Drive sebelum mengunggah.");
     if (thumbnails.length && thumbnails.length !== files.length) {
@@ -727,6 +728,7 @@ export class TelegramService {
       createdAt: new Date().toISOString(),
       retryCount: 0,
       cancelRequested: false,
+      allowNumberedCopies,
       files: files.map((file, index) => ({
         path: file.path,
         name: path.basename(file.originalname).replace(/[\u0000-\u001f]/g, "").trim(),
@@ -815,7 +817,7 @@ export class TelegramService {
         for await (const message of client.iterMessages(channel, { limit: undefined })) {
           if (job.cancelRequested) break;
           const name = safeFileNameFromMessage(message);
-          if (name) names.add(filenameDuplicateKey(name));
+          if (name) names.add(path.basename(name).toLocaleLowerCase());
         }
         return names;
       } catch (error) {
@@ -827,7 +829,7 @@ export class TelegramService {
     }
   }
 
-  async scanDuplicateFilenames(names) {
+  async scanDuplicateFilenames(names, { allowNumberedCopies = false } = {}) {
     if (!Array.isArray(names) || names.length === 0 || names.length > 100 ||
       names.some((name) => typeof name !== "string" || name.length > 255 || !/\.jpe?g$/i.test(name))) {
       throw requestError("Pindai maksimal 100 nama file JPG/JPEG dalam satu batch.");
@@ -848,8 +850,11 @@ export class TelegramService {
         expiresAt: Date.now() + FILENAME_SCAN_CACHE_TTL_MS,
       };
     }
+    const existingKeys = new Set(
+      Array.from(existing, (name) => filenameDuplicateKey(name, allowNumberedCopies)),
+    );
     return {
-      duplicates: names.filter((name) => existing.has(filenameDuplicateKey(name))),
+      duplicates: names.filter((name) => existingKeys.has(filenameDuplicateKey(name, allowNumberedCopies))),
     };
   }
 
@@ -858,7 +863,10 @@ export class TelegramService {
     try {
       const client = await this.requireAuthorized();
       const channel = this.getChannelPeer();
-      const existing = await this.getExistingFilenames(job, client, channel);
+      const channelFilenames = await this.getExistingFilenames(job, client, channel);
+      const existing = new Set(
+        Array.from(channelFilenames, (name) => filenameDuplicateKey(name, job.allowNumberedCopies)),
+      );
 
       for (const file of job.files) {
         if (file.status !== "queued") continue;
@@ -866,10 +874,10 @@ export class TelegramService {
           file.status = "cancelled";
           continue;
         }
-        const duplicateKey = filenameDuplicateKey(file.name);
+        const duplicateKey = filenameDuplicateKey(file.name, job.allowNumberedCopies);
         if (existing.has(duplicateKey)) {
           file.status = "skipped";
-          file.error = "Nama file atau salinan dengan akhiran (1) sudah ada di Telegram Drive.";
+          file.error = "Nama file sudah ada di Telegram Drive.";
           continue;
         }
 
@@ -894,7 +902,7 @@ export class TelegramService {
             });
             file.status = "complete";
             file.progress = 100;
-            existing.add(duplicateKey);
+            existing.add(filenameDuplicateKey(file.name, job.allowNumberedCopies));
             this.filenameScanCache = null;
             this.dashboardCache = null;
             this.telegramGalleryArchiveCache = null;

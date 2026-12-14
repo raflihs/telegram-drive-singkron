@@ -198,7 +198,9 @@ app.post("/api/telegram/channel", ...authenticated, async (request, response, ne
 
 app.post("/api/telegram/uploads/scan", ...authenticated, async (request, response, next) => {
   try {
-    response.json(await telegram.scanDuplicateFilenames(request.body?.names));
+    response.json(await telegram.scanDuplicateFilenames(request.body?.names, {
+      allowNumberedCopies: request.body?.allowNumberedCopies === true,
+    }));
   } catch (error) {
     next(error);
   }
@@ -344,7 +346,9 @@ app.post("/api/telegram/uploads", ...authenticated, receiveUploads, async (reque
   const thumbnails = uploaded.thumbnails || [];
   try {
     if (!files.length) throw new Error("Pilih setidaknya satu file JPG/JPEG.");
-    response.status(202).json(await telegram.createUploadJob(files, thumbnails));
+    response.status(202).json(await telegram.createUploadJob(files, thumbnails, {
+      allowNumberedCopies: request.body?.allowNumberedCopies === "true",
+    }));
   } catch (error) {
     await Promise.all([...files, ...thumbnails].map(async (file) => {
       try {

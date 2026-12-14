@@ -68,6 +68,11 @@ interface UploadJob {
 
 const UPLOAD_BATCH_SIZE = 100;
 
+function allowsNumberedCopiesOnThisDevice(): boolean {
+  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
 interface DriveFile {
   id: number;
   name: string;
@@ -219,7 +224,8 @@ function TelegramDrive({
 
   const enqueueFiles = useCallback(async (files: File[]) => {
     const paired = pairedJpegs(files);
-    const chosen = removeDuplicateNamedCopies(paired);
+    const allowNumberedCopies = allowsNumberedCopiesOnThisDevice();
+    const chosen = removeDuplicateNamedCopies(paired, allowNumberedCopies);
     const skippedCopies = paired.length - chosen.length;
     if (!chosen.length) {
       setErrorMessage("Pilih setidaknya satu foto JPG/JPEG. File _ORIG dengan pasangan _EDIT dilewati.");
@@ -239,12 +245,19 @@ function TelegramDrive({
         const scan = await apiRequest<{ duplicates: string[] }>("/api/telegram/uploads/scan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ names: batch.map((file) => normalizeTelegramDuplicateName(file.name)) }),
+          body: JSON.stringify({
+            names: batch.map((file) => normalizeTelegramDuplicateName(file.name, allowNumberedCopies)),
+            allowNumberedCopies,
+          }),
         });
-        for (const name of scan.duplicates) uploadDuplicates.add(normalizeTelegramDuplicateName(name));
+        for (const name of scan.duplicates) {
+          uploadDuplicates.add(normalizeTelegramDuplicateName(name, allowNumberedCopies));
+        }
       }
 
-      const newFiles = chosen.filter((file) => !uploadDuplicates.has(normalizeTelegramDuplicateName(file.name)));
+      const newFiles = chosen.filter((file) =>
+        !uploadDuplicates.has(normalizeTelegramDuplicateName(file.name, allowNumberedCopies)),
+      );
       const duplicateNames = Array.from(uploadDuplicates).slice(0, 5).join(", ");
       const moreDuplicates = uploadDuplicates.size > 5
         ? ` dan ${uploadDuplicates.size - 5} lainnya`
@@ -252,7 +265,7 @@ function TelegramDrive({
       const duplicateSummary = uploadDuplicates.size
         ? `${uploadDuplicates.size} file dilewati karena sudah ada di channel: ${duplicateNames}${moreDuplicates}`
         : "";
-      const localCopySummary = skippedCopies
+      const localCopySummary = skippedCopies && !allowNumberedCopies
         ? `${skippedCopies} salinan lokal dengan akhiran (1) dilewati.`
         : "";
       if (!newFiles.length) {
@@ -276,6 +289,7 @@ function TelegramDrive({
           formData.append("files", asset.file, asset.file.name);
           formData.append("thumbnails", asset.thumbnail, `telegram-preview-${index}.jpg`);
         }
+        formData.append("allowNumberedCopies", String(allowNumberedCopies));
         setMessage(`Mengunggah batch ${batchIndex + 1}/${uploadBatchCount}…`);
         let currentJob = await apiRequest<UploadJob>("/api/telegram/uploads", {
           method: "POST",
@@ -833,7 +847,7 @@ function TelegramDrive({
                       <span className="telegram-card-icon"><CloudUpload size={19} /></span>
                       <div><p className="eyebrow">UNGGAH SEBAGAI DOKUMEN</p><h3>Pilih JPG/JPEG atau folder</h3></div>
                     </div>
-                    <p className="telegram-muted">File lokal tidak dihapus. Upload berjalan satu per satu; nama yang sudah ada akan dilewati.</p>
+                    <p className="telegram-muted">File lokal tidak dihapus. Upload berjalan satu per satu; nama yang sudah ada akan dilewati.{allowsNumberedCopiesOnThisDevice() ? " Di perangkat mobile, akhiran (1) dianggap sebagai nama file berbeda." : ""}</p>
                     <p className="telegram-muted">Foto dikompresi ke JPEG kualitas 80% tanpa mengubah resolusi. Thumbnail dibuat untuk preview di Telegram Drive.</p>
                     <div className="telegram-upload-actions">
                       <button className="button button-coral" disabled={busy || Boolean(busyFiles)} onClick={() => fileInput.current?.click()}><Upload size={16} />Pilih banyak foto</button>
